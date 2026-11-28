@@ -334,6 +334,53 @@ class FinalPhysicalOriginalRecheckTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'first-unit excerpt no longer occupies'):
             self.check()
 
+    def test_paired_reader_closes_both_readonly_sqlite_connections_on_success_and_failure(self):
+        from unittest.mock import patch
+        from scripts.raspi_paired_original_discovery import paired_verified_discovery
+        from scripts.raspi_source_verified_summary_discovery import (
+            open_query_only_original_database,
+            SOURCE_MAP_READER_WAIT_SECONDS,NATIVE_READER_WAIT_SECONDS,
+        )
+        self.sm.commit();self.native.commit()
+        sm_path=self.home/'paired-source-map.sqlite3'
+        native_path=self.home/'paired-native.sqlite3'
+        with sqlite3.connect(sm_path) as con:self.sm.backup(con)
+        with sqlite3.connect(native_path) as con:self.native.backup(con)
+        snapshots=[]
+        def capture(path,*,wait_seconds):
+            conn=open_query_only_original_database(path,wait_seconds=wait_seconds)
+            snapshots.append((conn,wait_seconds))
+            return conn
+        def invoke():
+            return paired_verified_discovery(
+                query='source-linked publisher content',top=1,
+                original_root=self.orig,derived_root=self.derived,
+                source_map_path=sm_path,native_db_path=native_path,
+                ledger=self.ledger,
+            )
+        native_hits=native(paths=(self.path,),sha=self.sha)
+        empty_lexical=lexical(paths=())
+        with patch('scripts.raspi_paired_original_discovery.open_query_only_original_database',side_effect=capture), \
+             patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=native_hits), \
+             patch('scripts.raspi_paired_original_discovery.verified_original_discovery',return_value=empty_lexical):
+            result=invoke()
+            self.assertEqual(1,result['unique_original_candidates'])
+        self.assertEqual([SOURCE_MAP_READER_WAIT_SECONDS,NATIVE_READER_WAIT_SECONDS],
+                         [wait for _,wait in snapshots])
+        for conn,_ in snapshots:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute('SELECT 1')
+        snapshots.clear()
+        with patch('scripts.raspi_paired_original_discovery.open_query_only_original_database',side_effect=capture), \
+             patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=native_hits), \
+             patch('scripts.raspi_paired_original_discovery.verified_original_discovery',side_effect=ValueError('untrusted source rejected')):
+            with self.assertRaisesRegex(ValueError,'untrusted source rejected'):
+                invoke()
+        self.assertEqual(2,len(snapshots))
+        for conn,_ in snapshots:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute('SELECT 1')
+
     def test_pdf_page_proof_requires_explicit_firstunit_and_bounded_count(self):
         from scripts.raspi_paired_original_discovery import paired_verified_discovery
         for kwargs in (

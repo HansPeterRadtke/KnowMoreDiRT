@@ -43,6 +43,21 @@ known read-only SQLite busy/locked error in the native query receives a
 single bounded retry. Other errors are never retried automatically, and
 the active indexing workers remain untouched.
 
+The paired second-channel source-map and FileDB readers now use the
+same bounded query-only SQLite connections as standalone original
+summary-word discovery: twenty seconds for source-map imports and one
+hundred twenty seconds for the native FileDB's legitimate background
+summary transactions. The previous twenty-five-second native reader budget
+could report a healthy source unavailable during a longer normal import.
+Both connections now close explicitly on normal completion **and** rejected
+source evidence. Disposable real-SQLite tests held an exclusive writer for
+more than six seconds and verified recovery, while an unending writer lock
+still failed under a test-only one-second bound. Paired-specific test fixtures
+also verified both database handles close on successes and exceptions.
+This does not alter a writer, suppress a native data error, change journal
+mode, pin an atomic cross-store source generation or guarantee every future
+lock clears before the bounded wait ends.
+
 ## Run a single query on Raspi
 
 From /data/src/github/KnowMoreDiRT:

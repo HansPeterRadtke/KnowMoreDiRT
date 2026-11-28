@@ -9,6 +9,7 @@ Recheck current publisher and derivative bytes once after both channels run.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime,timezone
 import hashlib
 import json
@@ -32,6 +33,8 @@ from scripts.raspi_low_memory_native_original_search import native_low_memory_se
 from scripts.raspi_source_verified_summary_discovery import (
     verified_original_discovery,DEFAULT_ORIGINAL_ROOT,DEFAULT_DERIVED_ROOT,
     DEFAULT_SOURCE_MAP,DEFAULT_NATIVE_DB,_PRIVATE_ROOT,
+    open_query_only_original_database,
+    SOURCE_MAP_READER_WAIT_SECONDS,NATIVE_READER_WAIT_SECONDS,
 )
 from scripts.raspi_summary_claim_evidence import read_approved_revision
 
@@ -388,10 +391,14 @@ def paired_verified_discovery(
                 raise
             _clock.sleep(0.35)
     native_seconds=time.monotonic()-started
-    with sqlite3.connect(source_map_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=25) as sm,\
-         sqlite3.connect(native_db_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=25) as db:
-        sm.execute('PRAGMA query_only=ON')
-        db.execute('PRAGMA query_only=ON')
+    # Use the same bounded query-only readers as the standalone verified
+    # summary-source discovery. The native index can legitimately hold a
+    # writer lock longer than the previous 25-second paired-search budget.
+    # closing() is required: sqlite3.Connection.__exit__ does NOT close.
+    with closing(open_query_only_original_database(
+            source_map_path,wait_seconds=SOURCE_MAP_READER_WAIT_SECONDS)) as sm,\
+         closing(open_query_only_original_database(
+             native_db_path,wait_seconds=NATIVE_READER_WAIT_SECONDS)) as db:
         lexical=verified_original_discovery(
             query=query,source_map=sm,native_db=db,
             original_root=original_root,derived_root=derived_root,
