@@ -10,11 +10,14 @@ corpus, portal, index workers and installed native semantic reader are unchanged
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 from datetime import datetime,timezone
 
@@ -34,6 +37,39 @@ DEFAULT_SOURCE_MAP=Path('/data/var/knowmoredirt/knowledge-library/semantic/sourc
 DEFAULT_NATIVE_DB=Path('/data/var/knowmoredirt/knowledge-library/filesystem.sqlite3')
 _PRIVATE_ROOT=Path('/data/var/knowmoredirt/knowledge-library/search-audit')
 _SCHEMA='kmd.source_verified_native_summary_lexical_discovery.v1'
+
+# The two legitimate summary writers can hold exclusive DELETE-journal
+# transactions for longer than sqlite3's five-second default. Reader waits
+# are bounded and independent: source-map writer 20s, native writer 120s.
+SOURCE_MAP_READER_WAIT_SECONDS=20.0
+NATIVE_READER_WAIT_SECONDS=120.0
+
+
+def open_query_only_original_database(database:Path, *, wait_seconds:float):
+    """Query-only bounded reader of an existing native/source-map SQLite DB.
+
+    The returned connection must be closed, not merely used in a sqlite3
+    transaction context manager, which does not actually close it. This
+    helper never changes journal mode or writes the original database.
+    """
+    if (not isinstance(wait_seconds,(int,float)) or isinstance(wait_seconds,bool)
+            or not math.isfinite(wait_seconds) or not 1<=wait_seconds<=120):
+        raise ValueError('source database wait must be bounded')
+    database=Path(database)
+    if database.is_symlink() or not database.is_file():
+        raise ValueError('canonical source database missing or symlinked')
+    info=database.stat(follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('canonical source database not a regular file')
+    conn=sqlite3.connect(database.resolve().as_uri()+'?mode=ro',
+                         uri=True,timeout=float(wait_seconds))
+    try:
+        conn.execute('PRAGMA query_only=ON')
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
 
 
 def validate_publisher_url_prefix(value: str | None) -> str | None:
@@ -320,10 +356,10 @@ def main()->None:
     for database in (args.native_db,args.source_map):
         if not database.is_file() or database.is_symlink():
             raise ValueError('canonical native/source-map database unavailable')
-    with sqlite3.connect(args.source_map.resolve().as_uri()+'?mode=ro',uri=True) as sm,\
-         sqlite3.connect(args.native_db.resolve().as_uri()+'?mode=ro',uri=True) as db:
-        sm.execute('PRAGMA query_only=ON')
-        db.execute('PRAGMA query_only=ON')
+    with closing(open_query_only_original_database(
+            args.source_map,wait_seconds=SOURCE_MAP_READER_WAIT_SECONDS)) as sm,\
+         closing(open_query_only_original_database(
+             args.native_db,wait_seconds=NATIVE_READER_WAIT_SECONDS)) as db:
         result=verified_original_discovery(
             query=args.query,source_map=sm,native_db=db,
             original_root=args.original_root,derived_root=args.derived_root,

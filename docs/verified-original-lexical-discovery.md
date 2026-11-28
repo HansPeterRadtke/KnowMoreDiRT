@@ -87,6 +87,22 @@ document scanned for words. A candidate that fails those checks is dropped.
 Neither a missing result nor a low rank means that a source lacks the
 information.
 
+The optional summary-word discovery now uses bounded **query-only**
+connections to the original source-map and native FileDB (twenty seconds
+and one hundred twenty seconds respectively), and closes both connections
+explicitly even after errors. The old default five-second SQLite reader
+wait was too short for an occasional legitimate native summary commit.
+A real disposable SQLite exclusive writer held longer than six seconds;
+the read-only search connection resumed and read the correct original row.
+A separately deliberately unending exclusive lock failed closed under a
+test-only one-second bound. Neither test changes the live native databases,
+restarts a worker, alters SQLite journal mode or proves a shared atomic
+source revision. A real publisher-URL-scoped OWASP source lookup on the live
+Raspi FileDB also retrieved the current original with complete source and
+native graph SHA verification, with no writer or model request. The tested
+isolated-lock result does not imply every possible production lock will
+clear inside the wait bound.
+
 This check is point-in-time. It does not pin an immutable cross-database
 generation against another writer acting after verification. As with any
 search over summaries, a relevant-looking result can be misleading, so read
