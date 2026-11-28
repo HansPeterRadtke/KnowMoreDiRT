@@ -47,7 +47,8 @@ from file_system_catalog.summary_search_batched import (
     search_summary_entries_batched, has_native_summary_candidates,
 )
 from file_system_catalog.summary_claim_quarantine import (
-    load_reviewed_summary_exclusions, exclude_reviewed_summary_nodes,
+    load_reviewed_source_corrections, exclude_reviewed_summary_nodes,
+    recheck_reviewed_source_corrections,
 )
 from file_system_catalog.source_evidence import source_evidence_candidates
 from file_system_catalog.source_markdown_tables import (
@@ -921,8 +922,10 @@ def final_summary_discovery_revision_guard(found:list[dict], *,
 
 def _search_impl(args) -> dict:
     manifest, ledger, sources = _current_versions()
-    reviewed_exclusions = load_reviewed_summary_exclusions(REVIEWED_SUMMARY_EXCLUSIONS)
+    reviewed_source_corrections = load_reviewed_source_corrections(REVIEWED_SUMMARY_EXCLUSIONS)
+    reviewed_exclusions = frozenset(reviewed_source_corrections)
     excluded_reviewed = [0]
+    excluded_reviewed_keys = set()
     name_match = resolve_source_name(args.query, manifest)
     preferred_path = name_match.get("original_path") if name_match else None
     publication = name_match.get("matched_identifier") if name_match else None
@@ -976,6 +979,13 @@ def _search_impl(args) -> dict:
         # vectors while two genuine indexers write other source documents.
         # Exclude ONLY its exact native representation and source revision;
         # the original and all other original-linked summaries remain usable.
+        for row in verified:
+            reviewed_key = (
+                row["original_path"],row["original_sha256"],row["derived_sha256"],
+                row["native_representation_id"],row["summary_sha256"],
+            )
+            if reviewed_key in reviewed_exclusions:
+                excluded_reviewed_keys.add(reviewed_key)
         verified, rejected = exclude_reviewed_summary_nodes(verified, reviewed_exclusions)
         excluded_reviewed[0] += rejected
         if verified:
@@ -1060,9 +1070,21 @@ def _search_impl(args) -> dict:
     if excluded_reviewed[0]:
         warning += (" Reviewed, source-contradicted generated summary representations "
                     "were excluded from ranking. Consult the publisher original for figures.")
+    current_found = [row for row in found if any(
+        x['original_path']==row['original_path'] for x in out)]
     final_source_proof=final_summary_discovery_revision_guard(
-        [row for row in found if any(x['original_path']==row['original_path'] for x in out)],
-        manifest=manifest,ledger=ledger,sources=sources)
+        current_found, manifest=manifest,ledger=ledger,sources=sources)
+    source_corrections = []
+    if excluded_reviewed_keys:
+        if (load_reviewed_source_corrections(REVIEWED_SUMMARY_EXCLUSIONS)
+                != reviewed_source_corrections):
+            raise ValueError('reviewed original source correction registry changed during ranking')
+        with closing(open_native_summary_read_connection(DB)) as review_native:
+            review_native.execute('PRAGMA query_only=ON')
+            source_corrections = recheck_reviewed_source_corrections(
+                review_native,reviewed_source_corrections,
+                excluded_reviewed_keys,current_found,
+            )
     return {
         **({"source_name_match": name_match} if name_match else {}),
         "final_current_summary_source_revision_check":final_source_proof,
@@ -1078,6 +1100,7 @@ def _search_impl(args) -> dict:
         "count": len(out),
         "originals_validated_for_version": len(checked),
         "reviewed_incorrect_generated_summary_representations_excluded": excluded_reviewed[0],
+        "reviewed_original_source_corrections": source_corrections,
         "reviewed_summary_exclusion_policy": "exact_source_revision_and_native_representation_only_not_automatic_truth",
         "source_passage_validation": "exact_character_interval_sha256_in_current_derivative",
         "provenance_policy": "publisher_and_derived_sha256_checked;summary_is_not_primary_evidence",

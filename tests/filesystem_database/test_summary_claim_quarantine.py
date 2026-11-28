@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from file_system_catalog.summary_claim_quarantine import (
-    SCHEMA, load_reviewed_summary_exclusions, exclude_reviewed_summary_nodes,
+    SCHEMA, load_reviewed_summary_exclusions, load_reviewed_source_corrections,
+    exclude_reviewed_summary_nodes,recheck_reviewed_source_corrections,
 )
 
 
@@ -78,6 +79,18 @@ class ReviewedSourceClaimExclusionsTest(unittest.TestCase):
         self.assertEqual(saved, hits)
         self.assertEqual((hits,0), exclude_reviewed_summary_nodes(hits, frozenset()))
 
+    def test_source_review_correction_has_bounded_original_page_provenance(self):
+        reviews=load_reviewed_source_corrections(self.registry)
+        self.assertEqual(1,len(reviews))
+        row=next(iter(reviews.values()))
+        self.assertEqual(self.review['source_specific_corrected_statement'],
+                         row['reviewed_original_source_correction'])
+        self.assertEqual(8,row['original_pdf_page_previously_verified'])
+        self.assertEqual('source_reviewed_not_new_pdf_page_verification',row['evidence_status'])
+        self.assertEqual(sha(self.proof.read_bytes()),row['original_review_file_sha256'])
+        self.assertEqual({},load_reviewed_source_corrections(
+            self.registry.with_name('absent.json')))
+
     def test_missing_file_is_not_an_implicit_global_block(self):
         self.assertEqual(frozenset(),load_reviewed_summary_exclusions(self.registry.with_name('not-installed.json')))
 
@@ -124,6 +137,64 @@ class ReviewedSourceClaimExclusionsTest(unittest.TestCase):
 
 
 class ExistingNativeSummaryRankingExclusionsTest(unittest.TestCase):
+    def test_reviewed_correction_independently_rechecks_suppressed_native_row(self):
+        from test_hierarchical_summary_store import SummaryStorageTest,FakeEmbeddings
+        from file_system_catalog.hierarchical_summary_store import summary_rows,append_summary_rows
+        from file_system_catalog.summary_search_batched import search_summary_entries_batched
+        db,kwargs=SummaryStorageTest().prepare()
+        try:
+            c,r=summary_rows(db,**kwargs)
+            append_summary_rows(db,chunk_rows=c,representation_rows=r)
+            query=FakeEmbeddings().embed([kwargs['tree'].root.summary])[0]
+            selected=search_summary_entries_batched(
+                db,query,expected_model=FakeEmbeddings.model,
+            )
+            self.assertEqual(1,len(selected))
+            top=selected[0]['matched_summary_nodes'][0]
+            key=(top['original_path'],top['original_sha256'],
+                 top['derived_sha256'],top['native_representation_id'],
+                 top['summary_sha256'])
+            claim={'original_path':key[0], 'original_sha256':key[1],
+                   'derived_sha256':key[2],
+                   'native_representation_id':key[3],
+                   'incorrect_summary_sha256':key[4],
+                   'reviewed_original_source_correction':'Independently reviewed source reports another number.',
+                   'original_pdf_page_previously_verified':8,
+                   'evidence_status':'source_reviewed_not_new_pdf_page_verification'}
+            before=db.total_changes
+            actual=recheck_reviewed_source_corrections(db,{key:claim},{key},selected)
+            self.assertEqual(1,len(actual))
+            self.assertEqual(claim['reviewed_original_source_correction'],
+                             actual[0]['reviewed_original_source_correction'])
+            self.assertEqual(selected[0]['filesystem_entry_id'],
+                             actual[0]['native_original_file_id_rechecked_after_ranking'])
+            self.assertTrue(actual[0]['reviewed_bad_representation_rechecked_after_ranking'])
+            self.assertFalse(actual[0]['cross_store_atomic_generation_proven'])
+            self.assertEqual(before,db.total_changes)
+            self.assertEqual([],recheck_reviewed_source_corrections(db,{key:claim},{key},[]))
+            for changed,sql in [
+                ('summary text',"UPDATE content_representations SET representation_text='incorrect' WHERE representation_id=?"),
+                ('original hash',"UPDATE content_chunks SET content_sha256='bbbb' WHERE chunk_id=?"),
+                ('derived hash',"UPDATE content_chunks SET content_object_id='sha256:wrong' WHERE chunk_id=?"),
+                ('generation',"UPDATE content_representations SET generation_json='{}' WHERE representation_id=?"),
+            ]:
+                with self.subTest(changed=changed):
+                    rep=top['native_representation_id']
+                    chunk=top['native_chunk_id']
+                    db.execute('SAVEPOINT negative_probe')
+                    db.execute(sql,(chunk if 'content_chunks' in sql else rep,))
+                    with self.assertRaisesRegex(ValueError,'reviewed native summary'):
+                        recheck_reviewed_source_corrections(db,{key:claim},{key},selected)
+                    db.execute('ROLLBACK TO negative_probe')
+                    db.execute('RELEASE negative_probe')
+            with self.assertRaisesRegex(ValueError,'review key'):
+                recheck_reviewed_source_corrections(db,{}, {key},selected)
+            modified=[dict(selected[0],original_sha256='e'*64)]
+            with self.assertRaisesRegex(ValueError,'identity differs'):
+                recheck_reviewed_source_corrections(db,{key:claim},{key},modified)
+        finally:
+            db.close()
+
     def test_best_generated_summary_changes_without_native_mutation(self):
         from test_hierarchical_summary_store import SummaryStorageTest, FakeEmbeddings
         from file_system_catalog.hierarchical_summary_store import summary_rows, append_summary_rows

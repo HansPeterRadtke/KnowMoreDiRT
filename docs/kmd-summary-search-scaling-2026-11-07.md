@@ -62,6 +62,21 @@ other summaries, facets, publisher originals, native vectors and working
 indexers remain untouched. The search records the number actually withheld
 and warns that corrected facts must be checked in the publisher original.
 
+Where an independently reviewed incorrect representation is actually
+excluded and the correct original remains among the final ranked results,
+`search` now also provides `reviewed_original_source_corrections`: the
+publisher-paper-specific corrected statement from the protected source-review
+receipt, the previously attested physical PDF page, original/derivative SHA
+and exact suppressed native representation identity. This is not an LLM
+answer, an automatic correctness oracle or a **new** physical page-render
+verification. After full original-byte/source-map final checks it re-reads
+the native bad representation, source review registry and original-review
+receipt, requiring their original/derived/SHA identities to remain current.
+If they change during query, the search fails closed. A reviewed correction
+is never attached to a different original or a source omitted from ranked
+results. This is optimistic current-revision verification, **not** an atomic
+transaction across the independent source-map and native FileDB databases.
+
 The registry is private runtime evidence, NOT a book, alternate semantic
 index, automated scientific-truth oracle or a repository-committed data
 file. A missing registry permits ordinary retrieval unchanged; a malformed
