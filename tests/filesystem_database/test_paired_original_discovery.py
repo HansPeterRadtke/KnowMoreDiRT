@@ -427,9 +427,14 @@ class FinalPhysicalOriginalRecheckTest(unittest.TestCase):
                 query='scoped publisher source',top=1,publisher_url_prefix=prefix,
                 original_root=self.orig,derived_root=self.derived,
                 source_map_path=sm_path,native_db_path=db_path,ledger=self.ledger)
-        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=base), \
+        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=base) as native_probe, \
              patch('scripts.raspi_paired_original_discovery.verified_original_discovery',return_value=exact) as summary:
             result=call(scope)
+        self.assertEqual((self.path,),native_probe.call_args.kwargs['allowed_original_paths'])
+        self.assertTrue(result['native_publisher_scope_prefiltered_before_ranking'])
+        self.assertEqual(1,result['publisher_current_approved_source_scope']['publisher_originals_approved_for_native_prefilter'])
+        self.assertEqual('within_requested_publisher_candidates',result['native_original_rank_scope'])
+        self.assertFalse(result['native_publisher_scope_limited_to_unscoped_native_top_requested'])
         self.assertEqual(scope,summary.call_args.kwargs['publisher_url_prefix'])
         self.assertEqual(1,result['unique_original_candidates'])
         self.assertEqual([self.path],[x['original_path'] for x in result['candidate_union_native_order_then_lexical_additions_not_combined_rank']])
@@ -442,9 +447,62 @@ class FinalPhysicalOriginalRecheckTest(unittest.TestCase):
              patch('scripts.raspi_paired_original_discovery.verified_original_discovery',return_value=lexical(paths=())):
             empty=call('https://docs.example.org/manual/en/5.2/')
         self.assertEqual(0,empty['unique_original_candidates'])
+        self.assertFalse(empty['native_publisher_scope_prefiltered_before_ranking'])
+        self.assertTrue(empty['native_publisher_scope_limited_to_unscoped_native_top_requested'])
+        self.assertEqual(0,empty['publisher_current_approved_source_scope']['publisher_originals_approved_for_native_prefilter'])
         self.assertEqual(1,empty['native_candidates_outside_requested_publisher_scope'])
         self.assertEqual([],empty['native_source_verified_passage_results']['results'])
         self.assertEqual(0,empty['separate_source_verified_summary_lexical_result']['originals_physically_verified_and_returned'])
+
+    def test_current_publisher_path_selector_rejects_stale_and_limits_before_model(self):
+        from scripts.raspi_paired_original_discovery import (
+            current_approved_publisher_original_paths,
+            MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS,
+        )
+        scope='https://docs.example.org/manual/en/4.5/'
+        self.sm.execute('ALTER TABLE originals ADD COLUMN original_url TEXT')
+        self.sm.execute('UPDATE originals SET original_url=?',(scope+'papers/original.pdf',))
+        self.sm.execute(
+            'INSERT INTO originals(source_path,source_sha256,derived_sha256,derived_path,original_bytes,status,original_url) '
+            'VALUES (?,?,?,?,?,?,?)',
+            ('unrelated/higher-score.pdf',self.sha,self.dsha,'some/paper.pdf.txt',
+             self.origfile.stat().st_size,'complete',
+             'https://docs.example.org/manual/en/5.1/higher-score.pdf'))
+        self.sm.commit()
+        scoped=self.home/'scope-source-map.sqlite3'
+        with sqlite3.connect(scoped) as db:self.sm.backup(db)
+        paths,meta=current_approved_publisher_original_paths(
+            source_map_path=scoped,ledger=self.ledger,publisher_url_prefix=scope)
+        self.assertEqual((self.path,),paths)
+        self.assertEqual(1,meta['publisher_originals_approved_for_native_prefilter'])
+        self.assertEqual(1,meta['publisher_original_source_map_rows_in_scope'])
+        self.assertTrue(meta['initial_source_map_scope_uses_point_in_time_metadata_not_atomic_snapshot'])
+        with sqlite3.connect(scoped) as db:
+            db.execute('UPDATE originals SET source_sha256=? WHERE source_path=?',
+                       ('f'*64,self.path))
+        paths,meta=current_approved_publisher_original_paths(
+            source_map_path=scoped,ledger=self.ledger,publisher_url_prefix=scope)
+        self.assertEqual((),paths)
+        self.assertEqual(1,meta['publisher_original_revisions_not_completed_or_not_in_current_ledger'])
+        with sqlite3.connect(scoped) as db:
+            db.execute('UPDATE originals SET source_sha256=? WHERE source_path=?',
+                       (self.sha,self.path))
+            for j in range(MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS):
+                db.execute(
+                    'INSERT INTO originals(source_path,source_sha256,derived_sha256,derived_path,original_bytes,status,original_url) '
+                    'VALUES (?,?,?,?,?,?,?)',
+                    (f'publisher/{j:04d}.pdf',self.sha,self.dsha,'some/paper.pdf.txt',
+                     self.origfile.stat().st_size,'complete',scope+f'{j:04d}.pdf'))
+        extra={ 'path':self.path, 'status':'complete','sha256':self.sha}
+        ledger_doc={'items':[extra]+[
+            {'path':f'publisher/{j:04d}.pdf','status':'complete','sha256':self.sha}
+            for j in range(MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS)]}
+        self.ledger.write_text(json.dumps(ledger_doc))
+        with self.assertRaisesRegex(ValueError,'too many approved'):
+            current_approved_publisher_original_paths(
+                source_map_path=scoped,ledger=self.ledger,publisher_url_prefix=scope)
+        # A refusal never lowers the requested publisher constraint.
+        self.assertEqual(MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS,512)
 
     def test_publisher_url_switch_after_full_original_hash_fails_closed(self):
         from unittest.mock import patch

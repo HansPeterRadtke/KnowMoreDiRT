@@ -106,17 +106,35 @@ word channel already restricts publisher URL before its ephemeral ranking
 and rechecks its scope after source verification. An out-of-scope native
 hit is dropped, never shown as a substitute. A wrong or missing edition
 can return **no result**; do not weaken the requested source constraint.
-The native channel still scans its original unscoped top count (at most
-five), then drops out-of-scope hits; it does not claim to have searched
-all the publisher's documents. Its displayed ranks preserve the unscoped
-native positions, rather than renumbering surviving sources as globally
-first. Summary-word ranks are positions within the explicitly selected
-publisher, not fused with native similarity. The optional full-corpus
-first-unit channel currently **cannot** be combined with an exact publisher
-filter, and the CLI rejects this combination before making a model call;
-use the verified publisher-scoped two-channel mode or an exact named source
-instead. One physical original or derivative changing during verification
-makes that source unavailable. URL checks do not make source content true.
+When the archive contains between one and five hundred and twelve current
+approved originals, the native passage channel now restricts its *source
+candidates before semantic ranking*. The whitelist is built from the current
+source-map publisher URL directory and the completed original acquisition
+ledger. A source with a different edition, changed source SHA, incomplete
+acquisition or malformed path never enters the native ranking. Returned
+source passages still require the installed native full-source and derivative
+SHA checks, and the final paired proof rechecks original bytes, native IDs
+and publisher URLs. Unlike the previous filter applied only after the
+global native top five, a relevant archived original can now be ranked
+within the requested publisher even when other publishers outrank it
+globally. This is an *optional source restriction*, not a calibrated new
+global ranking model or scientific truth check.
+
+The original rank for these results is **within the requested publisher's
+current allowed native candidate set**, not a new global top-five position.
+The independent summary-word rank is also within the selected publisher,
+and the two scores are never fused. A publisher directory with more than
+five hundred and twelve approved originals is rejected rather than
+silently widened; supply a narrower directory or use standalone verified
+summary-word discovery. For a nonexistent publisher version with no approved
+originals, the old native global top is examined and excluded after source
+checking, producing an empty result without substituting another edition;
+that empty fallback is explicitly marked as *not pre-ranked*. This is not a
+claim of exhaustive coverage of all documents at a publisher, since native
+passages may not yet be indexed for every original. The full-corpus
+first-unit channel currently **cannot** be combined with strict scope,
+and the CLI rejects this combination before model use. A changed original
+or derivative fails the source proof rather than weakening the filter.
 
 This explicit filter does not change the default unscoped query behavior,
 original source rights, independent ranks or underlying native embeddings.

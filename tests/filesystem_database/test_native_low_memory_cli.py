@@ -35,6 +35,48 @@ class NativeStreamingReaderCliTests(unittest.TestCase):
         self.assertEqual(1,result['count'])
         self.assertIs(self.original,self.module.search_semantic_entries)
 
+    def test_allowed_approved_originals_passed_before_native_ranking(self):
+        allowed=('docs/another.pdf','docs/original.pdf')
+        calls=[]
+        def scoped(query,*,top,mode,original_path,allowed_original_paths):
+            calls.append(allowed_original_paths)
+            return base_result()
+        self.module.search=scoped
+        result=M.native_low_memory_search(
+            'Approved query',top=2,native_module=self.module,
+            allowed_original_paths=allowed,
+        )
+        self.assertEqual(1,result['count'])
+        self.assertEqual([allowed],calls)
+        self.assertIs(self.original,self.module.search_semantic_entries)
+        with self.assertRaisesRegex(ValueError,'outside the approved'):
+            self.module.search=lambda *a,**k:{
+                **base_result(),
+                'results':[dict(base_result()['results'][0],
+                                original_path='other/wrong-publisher.pdf')],
+            }
+            M.native_low_memory_search('Approved query',top=2,
+                native_module=self.module,allowed_original_paths=allowed)
+        self.assertIs(self.original,self.module.search_semantic_entries)
+
+    def test_bad_scoped_path_throws_before_process_local_patch(self):
+        for allowed in (
+            (),['docs/original.pdf'], ('../private.pdf',),
+            ('docs/original.pdf','docs/another.pdf'),
+            ('docs/original.pdf','docs/original.pdf'),
+            tuple('docs/sample%04d.pdf'%i for i in range(513)),
+            (True,),('/private.pdf',),(['nested/list.pdf'],),
+            ('docs/original.pdf',None),
+        ):
+            with self.subTest(allowed=repr(allowed)[:60]),self.assertRaises(ValueError):
+                M.native_low_memory_search('Approved query',top=2,
+                    native_module=self.module,allowed_original_paths=allowed)
+            self.assertIs(self.original,self.module.search_semantic_entries)
+        with self.assertRaises(ValueError):
+            M.native_low_memory_search('Approved query',top=2,native_module=self.module,
+                original_path='docs/original.pdf',
+                allowed_original_paths=('docs/original.pdf',))
+
     def test_exception_during_search_does_not_leave_a_patched_module(self):
         def faulty(*a,**kw):raise ValueError('verified original bytes changed')
         self.module.search=faulty

@@ -355,7 +355,61 @@ def final_original_union_revision_guard(
             'is_original_passage_relevance_or_truth_proof':False}
 
 
-def _scoped_native_passages(native:dict, source_map:sqlite3.Connection, scope:str)->tuple[dict,int]:
+MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS=512
+
+
+def current_approved_publisher_original_paths(
+    *, source_map_path:Path,ledger:Path,publisher_url_prefix:str,
+)->tuple[tuple[str,...],dict]:
+    """Bounded source-map+completed-acquisition publisher directory whitelist.
+
+    Candidate selection occurs BEFORE native semantic ranking. The installed
+    native reader independently gates each selected hit by original/derived
+    bytes and native identity; this initial scan alone is NOT source truth.
+    Never construct or write a second index, temp table or SQLite snapshot.
+    """
+    scope=validate_publisher_url_prefix(publisher_url_prefix)
+    if scope is None:
+        raise ValueError('explicit HTTPS publisher source scope required')
+    approved=approved_original_receipts(ledger)
+    matched=0
+    stale=0
+    selected=set()
+    with closing(open_query_only_original_database(
+            source_map_path,wait_seconds=SOURCE_MAP_READER_WAIT_SECONDS)) as sm:
+        for path,digest,url,status in sm.execute(
+                'SELECT source_path,source_sha256,original_url,status FROM originals'):
+            if not _url_in_scope(url,publisher_url_prefix=scope):
+                continue
+            matched+=1
+            if (not isinstance(path,str) or not 1<=len(path)<=500
+                    or path.startswith('/') or '\\' in path
+                    or any(part in ('','.','..') for part in path.split('/'))
+                    or not isinstance(digest,str)
+                    or not re.fullmatch('[0-9a-f]{64}',digest)):
+                raise ValueError('publisher source map contains unsafe scoped original')
+            if path in selected:
+                raise ValueError('ambiguous publisher original path')
+            if status!='complete' or approved.get(path)!=digest:
+                stale+=1
+                continue
+            selected.add(path)
+            if len(selected)>MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS:
+                raise ValueError(
+                    'publisher archive has too many approved original candidates for '
+                    'the bounded native pre-ranking filter; choose a narrower '
+                    'publisher directory or use source-verified summary discovery')
+    paths=tuple(sorted(selected))
+    return paths,{
+        'publisher_original_source_map_rows_in_scope':matched,
+        'publisher_originals_approved_for_native_prefilter':len(paths),
+        'publisher_original_revisions_not_completed_or_not_in_current_ledger':stale,
+        'publisher_prefilter_cap':MAX_PUBLISHER_NATIVE_PREFILTER_ORIGINALS,
+        'initial_source_map_scope_uses_point_in_time_metadata_not_atomic_snapshot':True,
+    }
+
+
+def _scoped_native_passages(native:dict, source_map:sqlite3.Connection, scope:str, *, native_prefiltered:bool=False)->tuple[dict,int]:
     """Keep only native candidates from the exact approved publisher directory.
 
     The original native query was already independently source-verified. This
@@ -385,7 +439,11 @@ def _scoped_native_passages(native:dict, source_map:sqlite3.Connection, scope:st
                 or not isinstance(derived_sha,str) or len(derived_sha)!=64
                 or hit.get('exact_passage_hash_verified') is not True):
             raise ValueError('in-scope native original source revision changed')
-        scoped.append(dict(hit,native_unscoped_source_rank=rank))
+        if native_prefiltered:
+            scoped.append(dict(hit,native_source_rank_scope='publisher_preselected'))
+        else:
+            scoped.append(dict(hit,native_unscoped_source_rank=rank,
+                               native_source_rank_scope='unscoped_global_top_postfiltered'))
     filtered=dict(native)
     filtered['results']=scoped
     filtered['count']=len(scoped)
@@ -437,6 +495,15 @@ def paired_verified_discovery(
 
         raise ValueError('invalid bounded paired source discovery request')
     started=time.monotonic()
+    publisher_allowed_paths=None
+    publisher_scope_metadata={}
+    # The earlier publisher scope dropped unwanted candidates AFTER a global
+    # native top-k, sometimes missing a relevant original from the requested
+    # publisher. Build a bounded verified-identity whitelist first instead.
+    if publisher_url_prefix is not None:
+        publisher_allowed_paths,publisher_scope_metadata=current_approved_publisher_original_paths(
+            source_map_path=source_map_path,ledger=ledger,
+            publisher_url_prefix=publisher_url_prefix)
     # In DELETE journal mode the active summarizers periodically hold a
     # SQLite write lock. Only a known SQLITE_BUSY/LOCKED *read-only* query is
     # retried, once, after a short bounded backoff. Do not retry unknown
@@ -444,7 +511,10 @@ def paired_verified_discovery(
     import time as _clock
     for attempt in range(2):
         try:
-            native=native_low_memory_search(query,top=top,mode='any')
+            native_kwargs={'top':top,'mode':'any'}
+            if publisher_allowed_paths:
+                native_kwargs['allowed_original_paths']=publisher_allowed_paths
+            native=native_low_memory_search(query,**native_kwargs)
             break
         except sqlite3.OperationalError as exc:
             if attempt or getattr(exc,'sqlite_errorcode',None) not in (
@@ -464,7 +534,8 @@ def paired_verified_discovery(
         excluded_native_outside_publisher=0
         if publisher_url_prefix is not None:
             native,excluded_native_outside_publisher=_scoped_native_passages(
-                native,sm,publisher_url_prefix)
+                native,sm,publisher_url_prefix,
+                native_prefiltered=bool(publisher_allowed_paths))
         lexical=verified_original_discovery(
             query=query,source_map=sm,native_db=db,
             original_root=original_root,derived_root=derived_root,
@@ -500,7 +571,13 @@ def paired_verified_discovery(
         'publisher_url_scoping_verified_after_full_original_sha':publisher_url_prefix is not None,
         'native_candidates_before_publisher_scope':original_native_count,
         'native_candidates_outside_requested_publisher_scope':excluded_native_outside_publisher,
-        'native_publisher_scope_limited_to_unscoped_native_top_requested':publisher_url_prefix is not None,
+        'native_publisher_scope_prefiltered_before_ranking':bool(publisher_allowed_paths),
+        'native_publisher_scope_limited_to_unscoped_native_top_requested':(
+            publisher_url_prefix is not None and not publisher_allowed_paths),
+        'native_original_rank_scope':('within_requested_publisher_candidates'
+                                      if publisher_allowed_paths
+                                      else 'unscoped_global'),
+        'publisher_current_approved_source_scope':publisher_scope_metadata,
         'native_source_search_seconds':round(native_seconds,3),
         'native_read_sqlite_busy_retry_limit':1,
         'elapsed_seconds':round(time.monotonic()-started,3),
