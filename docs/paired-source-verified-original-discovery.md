@@ -90,12 +90,40 @@ inspection or the verified source-evidence operator to inspect the actual
 topic and qualifications before writing a factual answer. Neither semantic
 nor lexical similarity proves the requested statement.
 
-This paired command is intentionally **unscoped**. A question naming an
-archived Blender release does not safely restrict the native channel by
-itself. For an exact publisher-version restriction use the existing
-source-verified archived HTML article search, or the standalone
-summary-lexical discovery with its explicit publisher URL directory argument.
-Do not claim that an unscoped paired result establishes the requested edition.
+By default paired discovery is **unscoped**. Naming a publisher or release
+in the question alone does not establish its edition. When the user wants
+only one publisher or version, explicitly supply the **optional** strict
+HTTPS directory argument for both independent channels:
+
+~~~bash
+--publisher-url-prefix 'https://genai.owasp.org/'
+~~~
+
+The source-map publisher URL must match this directory before a native
+original enters the paired result and **again after** all selected original
+and derivative bytes and native file IDs have been verified. The summary-
+word channel already restricts publisher URL before its ephemeral ranking
+and rechecks its scope after source verification. An out-of-scope native
+hit is dropped, never shown as a substitute. A wrong or missing edition
+can return **no result**; do not weaken the requested source constraint.
+The native channel still scans its original unscoped top count (at most
+five), then drops out-of-scope hits; it does not claim to have searched
+all the publisher's documents. Its displayed ranks preserve the unscoped
+native positions, rather than renumbering surviving sources as globally
+first. Summary-word ranks are positions within the explicitly selected
+publisher, not fused with native similarity. The optional full-corpus
+first-unit channel currently **cannot** be combined with an exact publisher
+filter, and the CLI rejects this combination before making a model call;
+use the verified publisher-scoped two-channel mode or an exact named source
+instead. One physical original or derivative changing during verification
+makes that source unavailable. URL checks do not make source content true.
+
+This explicit filter does not change the default unscoped query behavior,
+original source rights, independent ranks or underlying native embeddings.
+If no publisher is supplied, neither query text nor a retrieved title is
+sufficient to claim an exact release. The source-verified archived HTML
+article search is preferable when the question requires an exact original
+chapter, rather than discovery of a matching document.
 
 ## When the general native ranking misses an archived original
 

@@ -381,6 +381,119 @@ class FinalPhysicalOriginalRecheckTest(unittest.TestCase):
             with self.assertRaises(sqlite3.ProgrammingError):
                 conn.execute('SELECT 1')
 
+    def test_scoped_native_originals_preserve_unscoped_rank_and_refuse_changed_source(self):
+        from scripts.raspi_paired_original_discovery import _scoped_native_passages,independent_original_union
+        from scripts.raspi_source_verified_summary_discovery import validate_publisher_url_prefix
+        scope=validate_publisher_url_prefix('https://docs.example.org/manual/en/4.5/')
+        self.sm.execute('ALTER TABLE originals ADD COLUMN original_url TEXT')
+        self.sm.execute('UPDATE originals SET original_url=?',(scope+'papers/original.html',))
+        self.sm.execute(
+            'INSERT INTO originals(source_path,source_sha256,derived_sha256,derived_path,original_bytes,status,original_url) '
+            'VALUES (?,?,?,?,?,?,?)',
+            ('papers/other.pdf',self.sha,self.dsha,'some/paper.pdf.txt',
+             self.origfile.stat().st_size,'complete',
+             'https://unrelated.example.net/manual/en/4.5/other.pdf'))
+        base=native(paths=('papers/other.pdf',self.path),sha=self.sha)
+        filtered,dropped=_scoped_native_passages(base,self.sm,scope)
+        self.assertEqual(1,dropped)
+        self.assertEqual(1,filtered['count'])
+        self.assertEqual(self.path,filtered['results'][0]['original_path'])
+        self.assertEqual(2,filtered['results'][0]['native_unscoped_source_rank'])
+        combined=independent_original_union(filtered,lexical(paths=()))
+        self.assertEqual(2,combined[0]['native_source_passage_rank'])
+        self.assertEqual(2,base['count'])
+        self.sm.execute('UPDATE originals SET source_sha256=? WHERE source_path=?',
+                        ('f'*64,self.path))
+        with self.assertRaisesRegex(ValueError,'source revision changed'):
+            _scoped_native_passages(base,self.sm,scope)
+        self.sm.execute('DELETE FROM originals WHERE source_path=?',(self.path,))
+        with self.assertRaisesRegex(ValueError,'ambiguous current source-map'):
+            _scoped_native_passages(base,self.sm,scope)
+
+    def test_requested_publisher_scope_filters_both_real_source_channels(self):
+        from unittest.mock import patch
+        from scripts.raspi_paired_original_discovery import paired_verified_discovery
+        self.sm.execute('ALTER TABLE originals ADD COLUMN original_url TEXT')
+        scope='https://docs.example.org/manual/en/4.5/'
+        self.sm.execute('UPDATE originals SET original_url=?',(scope+'papers/original.pdf',))
+        self.sm.commit();self.native.commit()
+        sm_path=self.home/'scoped-map.sqlite3';db_path=self.home/'scoped-native.sqlite3'
+        with sqlite3.connect(sm_path) as c:self.sm.backup(c)
+        with sqlite3.connect(db_path) as c:self.native.backup(c)
+        base=native(paths=(self.path,),sha=self.sha)
+        exact=lexical(paths=(self.path,),sha=self.sha)
+        def call(prefix):
+            return paired_verified_discovery(
+                query='scoped publisher source',top=1,publisher_url_prefix=prefix,
+                original_root=self.orig,derived_root=self.derived,
+                source_map_path=sm_path,native_db_path=db_path,ledger=self.ledger)
+        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=base), \
+             patch('scripts.raspi_paired_original_discovery.verified_original_discovery',return_value=exact) as summary:
+            result=call(scope)
+        self.assertEqual(scope,summary.call_args.kwargs['publisher_url_prefix'])
+        self.assertEqual(1,result['unique_original_candidates'])
+        self.assertEqual([self.path],[x['original_path'] for x in result['candidate_union_native_order_then_lexical_additions_not_combined_rank']])
+        self.assertEqual(0,result['native_candidates_outside_requested_publisher_scope'])
+        self.assertTrue(result['publisher_url_scoping_verified_after_full_original_sha'])
+        self.assertFalse(result['no_edition_scope_supported_by_paired_native_channel'])
+        self.assertEqual(1,result['final_current_publisher_source_byte_and_native_file_identity_check']['originals_reverified_after_both_channels'])
+        self.assertFalse(result['final_current_publisher_source_byte_and_native_file_identity_check']['cross_store_immutable_generation_pinned'])
+        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search',return_value=base), \
+             patch('scripts.raspi_paired_original_discovery.verified_original_discovery',return_value=lexical(paths=())):
+            empty=call('https://docs.example.org/manual/en/5.2/')
+        self.assertEqual(0,empty['unique_original_candidates'])
+        self.assertEqual(1,empty['native_candidates_outside_requested_publisher_scope'])
+        self.assertEqual([],empty['native_source_verified_passage_results']['results'])
+        self.assertEqual(0,empty['separate_source_verified_summary_lexical_result']['originals_physically_verified_and_returned'])
+
+    def test_publisher_url_switch_after_full_original_hash_fails_closed(self):
+        from unittest.mock import patch
+        from scripts import raspi_paired_original_discovery as paired
+        self.sm.execute('ALTER TABLE originals ADD COLUMN original_url TEXT')
+        scope='https://docs.example.org/manual/en/4.5/'
+        self.sm.execute('UPDATE originals SET original_url=?',(scope+'papers/guide.pdf',))
+        self.sm.commit();self.native.commit()
+        sm_path=self.home/'changed-publisher-map.sqlite3'
+        db_path=self.home/'changed-publisher-native.sqlite3'
+        with sqlite3.connect(sm_path) as saved:self.sm.backup(saved)
+        with sqlite3.connect(db_path) as saved:self.native.backup(saved)
+        original_guard=paired.final_original_union_revision_guard
+        def change_after_full_hash(**args):
+            current=original_guard(**args)
+            with sqlite3.connect(sm_path,timeout=3) as writer:
+                writer.execute('UPDATE originals SET original_url=?',
+                               ('https://docs.example.org/manual/en/5.2/papers/guide.pdf',))
+            return current
+        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search',
+                   return_value=native(paths=(self.path,),sha=self.sha)), \
+             patch('scripts.raspi_paired_original_discovery.verified_original_discovery',
+                   return_value=lexical(paths=())), \
+             patch('scripts.raspi_paired_original_discovery.final_original_union_revision_guard',
+                   side_effect=change_after_full_hash):
+            with self.assertRaisesRegex(ValueError,'publisher scope changed'):
+                paired.paired_verified_discovery(
+                    query='source publisher release',top=1,publisher_url_prefix=scope,
+                    original_root=self.orig,derived_root=self.derived,
+                    source_map_path=sm_path,native_db_path=db_path,ledger=self.ledger)
+
+    def test_invalid_publisher_scope_and_incompatible_firstunit_fail_before_model_use(self):
+        from unittest.mock import patch
+        from scripts.raspi_paired_original_discovery import paired_verified_discovery
+        for scope in ('http://untrusted.invalid/archive/',
+                      'https://docs.example.org/manual/en/4.5/../5.0/',
+                      'https://docs.example.org/manual/en/4.5/%2e%2e/5.0/',
+                      'https://docs.example.org/manual/en/4.5/?release=5.2'):
+            with self.subTest(scope=scope), patch('scripts.raspi_paired_original_discovery.native_low_memory_search') as native_probe:
+                with self.assertRaises(ValueError):
+                    paired_verified_discovery(query='publisher evidence',publisher_url_prefix=scope)
+                native_probe.assert_not_called()
+        with patch('scripts.raspi_paired_original_discovery.native_low_memory_search') as native_probe:
+            with self.assertRaisesRegex(ValueError,'bounded paired source'):
+                paired_verified_discovery(query='publisher evidence',
+                    publisher_url_prefix='https://docs.example.org/manual/en/4.5/',
+                    include_source_firstunit=True)
+            native_probe.assert_not_called()
+
     def test_pdf_page_proof_requires_explicit_firstunit_and_bounded_count(self):
         from scripts.raspi_paired_original_discovery import paired_verified_discovery
         for kwargs in (

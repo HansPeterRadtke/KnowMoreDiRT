@@ -35,6 +35,7 @@ from scripts.raspi_source_verified_summary_discovery import (
     DEFAULT_SOURCE_MAP,DEFAULT_NATIVE_DB,_PRIVATE_ROOT,
     open_query_only_original_database,
     SOURCE_MAP_READER_WAIT_SECONDS,NATIVE_READER_WAIT_SECONDS,
+    validate_publisher_url_prefix,_url_in_scope,
 )
 from scripts.raspi_summary_claim_evidence import read_approved_revision
 
@@ -86,7 +87,7 @@ def independent_original_union(
                 or not item.get('source_passage_sha256') or path in selected):
             raise ValueError('invalid or duplicate native original identity/provenance')
         selected[path]={'original_path':path,'original_source_sha256':sha,
-                        'native_source_passage_rank':rank,
+                        'native_source_passage_rank':item.get('native_unscoped_source_rank',rank),
                         'native_original_passage_sha256':item['source_passage_sha256'],
                         'lexical_summary_candidate_rank':None,
                         'both_independently_returned':False}
@@ -354,6 +355,62 @@ def final_original_union_revision_guard(
             'is_original_passage_relevance_or_truth_proof':False}
 
 
+def _scoped_native_passages(native:dict, source_map:sqlite3.Connection, scope:str)->tuple[dict,int]:
+    """Keep only native candidates from the exact approved publisher directory.
+
+    The original native query was already independently source-verified. This
+    does NOT search deeper native ranks: an original outside the native top
+    requested cannot be inferred absent from the publisher's archive.
+    """
+    if (not isinstance(native,dict) or native.get('count')!=len(native.get('results',()))
+            or not 0<=native['count']<=MAX_PER_CHANNEL):
+        raise ValueError('scoped native source candidates malformed')
+    scoped=[]
+    for rank, hit in enumerate(native['results'],1):
+        path=hit.get('original_path')
+        if (not isinstance(path,str) or not 1<=len(path)<=1500
+                or path.startswith('/') or '\\' in path
+                or any(part in ('','.','..') for part in path.split('/'))):
+            raise ValueError('scoped native source path invalid')
+        matches=source_map.execute(
+            'SELECT original_url,source_sha256,derived_sha256,status '
+            'FROM originals WHERE source_path=?',(path,),
+        ).fetchall()
+        if len(matches)!=1:
+            raise ValueError('native publisher source has ambiguous current source-map identity')
+        original_url,original_sha,derived_sha,state=matches[0]
+        if not _url_in_scope(original_url,publisher_url_prefix=scope):
+            continue
+        if (state!='complete' or original_sha!=hit.get('original_source_sha256')
+                or not isinstance(derived_sha,str) or len(derived_sha)!=64
+                or hit.get('exact_passage_hash_verified') is not True):
+            raise ValueError('in-scope native original source revision changed')
+        scoped.append(dict(hit,native_unscoped_source_rank=rank))
+    filtered=dict(native)
+    filtered['results']=scoped
+    filtered['count']=len(scoped)
+    filtered['native_publisher_scope_directory']=scope
+    filtered['originals_physically_verified_by_native_before_scope_filter']=native['count']
+    filtered['native_originals_outside_requested_publisher_directory']=native['count']-len(scoped)
+    filtered['native_scope_does_not_search_beyond_the_requested_unscoped_top']=True
+    return filtered,native['count']-len(scoped)
+
+
+def _verify_scoped_final_originals(
+    records:list[dict],source_map:sqlite3.Connection,scope:str,
+)->None:
+    """Repeat exact publisher authority and edition checks after final SHA proof."""
+    for item in records:
+        matches=source_map.execute(
+            'SELECT original_url,source_sha256,status FROM originals WHERE source_path=?',
+            (item['original_path'],),
+        ).fetchall()
+        if (len(matches)!=1 or matches[0][2]!='complete'
+                or matches[0][1]!=item['original_source_sha256']
+                or not _url_in_scope(matches[0][0],publisher_url_prefix=scope)):
+            raise ValueError('publisher scope changed or original outside requested archive after full-byte proof')
+
+
 def paired_verified_discovery(
     *,query:str,top:int=5,
     original_root:Path=DEFAULT_ORIGINAL_ROOT,
@@ -364,7 +421,10 @@ def paired_verified_discovery(
     include_source_firstunit:bool=False,
     verify_firstunit_pdf_pages:int=0,
     summary_lexical_top:int|None=None,
+    publisher_url_prefix:str|None=None,
 )->dict:
+    # Reject malformed scope BEFORE any native model inference or source read.
+    publisher_url_prefix=validate_publisher_url_prefix(publisher_url_prefix)
     lexical_top=top if summary_lexical_top is None else summary_lexical_top
     if (not isinstance(query,str) or not 1<=len(query)<=600 or not query.strip()
             or type(top) is not int or not 1<=top<=MAX_PER_CHANNEL
@@ -372,7 +432,8 @@ def paired_verified_discovery(
             or type(include_source_firstunit) is not bool
             or type(verify_firstunit_pdf_pages) is not int
             or not 0<=verify_firstunit_pdf_pages<=3
-            or (not include_source_firstunit and verify_firstunit_pdf_pages)):
+            or (not include_source_firstunit and verify_firstunit_pdf_pages)
+            or (include_source_firstunit and publisher_url_prefix is not None)):
 
         raise ValueError('invalid bounded paired source discovery request')
     started=time.monotonic()
@@ -399,10 +460,16 @@ def paired_verified_discovery(
             source_map_path,wait_seconds=SOURCE_MAP_READER_WAIT_SECONDS)) as sm,\
          closing(open_query_only_original_database(
              native_db_path,wait_seconds=NATIVE_READER_WAIT_SECONDS)) as db:
+        original_native_count=native['count']
+        excluded_native_outside_publisher=0
+        if publisher_url_prefix is not None:
+            native,excluded_native_outside_publisher=_scoped_native_passages(
+                native,sm,publisher_url_prefix)
         lexical=verified_original_discovery(
             query=query,source_map=sm,native_db=db,
             original_root=original_root,derived_root=derived_root,
             ledger=ledger,limit=lexical_top,porter=True,
+            publisher_url_prefix=publisher_url_prefix,
         )
         union=independent_original_union(native,lexical,lexical_top=lexical_top)
         firstunit=None
@@ -417,6 +484,8 @@ def paired_verified_discovery(
             records=union,source_map=sm,native_db=db,
             original_root=original_root,derivative_root=derived_root,ledger=ledger,
         )
+        if publisher_url_prefix is not None:
+            _verify_scoped_final_originals(union,sm,publisher_url_prefix)
     return {
         'schema':('kmd.opt_in_verified_three_independent_original_channels.v1'
                   if firstunit is not None else
@@ -427,6 +496,11 @@ def paired_verified_discovery(
         **({'opt_in_independent_summary_lexical_top':lexical_top,
             'independent_verified_summary_navigation_rank_not_native_similarity':True}
            if summary_lexical_top is not None else {}),
+        'requested_publisher_url_prefix':publisher_url_prefix,
+        'publisher_url_scoping_verified_after_full_original_sha':publisher_url_prefix is not None,
+        'native_candidates_before_publisher_scope':original_native_count,
+        'native_candidates_outside_requested_publisher_scope':excluded_native_outside_publisher,
+        'native_publisher_scope_limited_to_unscoped_native_top_requested':publisher_url_prefix is not None,
         'native_source_search_seconds':round(native_seconds,3),
         'native_read_sqlite_busy_retry_limit':1,
         'elapsed_seconds':round(time.monotonic()-started,3),
@@ -463,7 +537,7 @@ def paired_verified_discovery(
         'separate_source_verified_summary_lexical_result':lexical,
         'no_aggregate_confidence_or_factual_answer':True,
         'no_single_interleaved_top_five_quality_claim':True,
-        'no_edition_scope_supported_by_paired_native_channel':True,
+        'no_edition_scope_supported_by_paired_native_channel':publisher_url_prefix is None,
         'source_revision_validation_is_point_in_time_not_atomic_multistore_generation':True,
         'side_effects':{
           'originals_downloaded':0,'native_db_written':0,
@@ -479,6 +553,8 @@ def main()->None:
     ap.add_argument('--top',type=int,default=5)
     ap.add_argument('--include-source-firstunit',action='store_true',
                     help='Opt-in original first-unit search across all approved originals; extra RAM-only 17k-source index, slow cold start; no score fusion')
+    ap.add_argument('--publisher-url-prefix',
+                    help='Optional strict HTTPS publisher archive directory for BOTH native and summary channels. Native rankings inspect only existing top candidates, not an exhaustive publisher inventory. Incompatible with --include-source-firstunit; no silent version substitution.')
     ap.add_argument('--summary-lexical-top',type=int,
                     help='Opt-in up to ten separately source-verified generated-summary lexical originals. Default remains the requested native top (maximum five); no fusion, increased original read/verification cost.')
     ap.add_argument('--verify-firstunit-pdf-pages',type=int,default=0,
@@ -495,6 +571,7 @@ def main()->None:
         include_source_firstunit=args.include_source_firstunit,
         verify_firstunit_pdf_pages=args.verify_firstunit_pdf_pages,
         summary_lexical_top=args.summary_lexical_top,
+        publisher_url_prefix=args.publisher_url_prefix,
     )
     fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w',encoding='utf8') as f:
