@@ -6034,3 +6034,75 @@ altering either previous generation. This tests revision selection and
 rollback semantics in isolation with synthetic embeddings, not model
 quality, physical publisher evidence or authorization to roll back live
 data.
+
+### Source-bound quantitative-claim QA across newly completed native originals
+
+The private CLI `scripts/raspi_new_completion_claim_batch.py` extends the
+existing **per-document** read-only source-claim reviewer across a bounded
+cohort of *newly completed* full original summary trees. It consumes one to
+four already independently verified private incremental source-completion
+journal receipts, validates the full publisher original SHA, extracted
+derivative SHA, current summary graph and unique original identities, and
+refuses unverified or stale original receipts. The current approved source
+catalog must contain a nonempty rights note for each actual PDF, and the
+completed acquisition ledger must match that source revision. These checks
+do not authorize downloads, model inference or index changes.
+
+For each original, the CLI opens a fresh bounded read-only source-map SQLite
+handle and the same canonical native FileDB, independently verifies the
+current source-linked root and child summaries/embeddings before and after
+claim review, and closes the handles promptly so the active indexers can
+continue. An observed change in original SHA, derivative, acquisition
+record, summary node count or source journal aborts the request, without
+publishing an unverified partial cohort. Earlier private receipts are
+never overwritten. The journal is not an immutable transaction across
+both live SQLite databases.
+
+Numerical review presently detects **generated summary percentages** and
+the existing source-qualifier/GPU forecasting-risk examples. A summary
+claim such as "cost fell sixty percent" is not certified by finding the
+number sixty somewhere in the original. The compact private output records
+generated claim hashes, current publisher/source revision SHAs, original
+machine-text source-unit offsets and review statuses, but **no publisher
+passages or generated summary text**. An exact numeric literal is labeled
+"attribution not verified." An absent percentage may appear only in a
+figure; a bare table number may have units in a table heading. These
+require original-page, figure, table, comparison and experiment review.
+The tool never declares factual truth or suppresses a generated summary.
+
+Example, after normal resource-broker admission, with one previously
+approved private incremental source-completion receipt:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python \
+  scripts/raspi_new_completion_claim_batch.py \
+  --journal /data/var/knowmoredirt/knowledge-library/search-audit/EXISTING_VERIFIED_COMPLETION_PAGE.json \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_PRIVATE_CLAIM_REVIEW.json
+~~~
+
+A batch is limited to twelve original PDFs from at most four verified
+completion journals and sixty-four native summary nodes per document.
+Oversized selections refuse instead of silently dropping originals.
+This is an optional manual QA operation, **not** a scheduled quality
+approval service or a change to resident summary workers.
+
+The November twenty-ninth initial real acceptance rechecked six recently
+completed publisher PDFs, including research on resource-optimized RAG,
+causal reasoning, video understanding and three-dimensional reconstruction.
+All twenty-five current native summary nodes passed source revision and
+graph checks. Eleven percentage review candidates had exact numeric
+text locations in their current source derivatives; this does *not*
+verify model attribution or claimed numerical meaning. An additional
+physical-original PDF review of the RAG paper located the publisher's
+HotpotQA cost and F1 discussion. The paper *reports* a cost reduction
+of sixty-point-zero-seven percent versus IRCoT with an F1 decrease
+of roughly three-point-seven percent. That is the paper's experimental
+report, not a reproduced saving in the owner's systems.
+
+Synthetic tests cover stale source metadata, duplicate journal events,
+falsely certified numerical claims, missing source values, conditional
+forecasts, bare numbers with no unit, unsafe private output paths,
+concurrent acquisition changes, and exclusive-create output behavior.
+All source text, private reports and original publisher figures remain
+off Git; original folder and grep searching remain available.
