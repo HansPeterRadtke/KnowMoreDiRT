@@ -1,0 +1,187 @@
+"""PDF excerpt navigation diagnostics are conservative and source-preserving."""
+from __future__ import annotations
+
+from copy import deepcopy
+import pytest
+
+from file_system_catalog.pdf_source_navigation import (
+    classify_pdf_source_excerpt, role_annotated_publisher_result
+)
+
+TOC = """................................. 301
+19.2 FLIP .......................................................... 303
+19.3 The Tool ...................................................... 307
+Part III: Sampling .................................................. 325
+Chapter 20: Multiple Importance Sampling 101 ....................... 327
+20.1 Direct Light Estimation ....................................... 327
+20.2 A Path Tracer with MIS ........................................ 335
+"""
+BODY = """CHAPTER 20
+
+MULTIPLE IMPORTANCE
+SAMPLING 101
+
+ABSTRACT
+We present the basics of multiple importance sampling,
+a well-known algorithm that can lower the amount of noise
+in a path tracer significantly by combining multiple sampling
+strategies. In the context of direct light estimation it helps
+choose between multiple candidate sampling methods.
+"""
+BODY_WITH_ONE_DOTTED_LINE = """Our method includes a synthetic table entry:
+Test sample ......................................... 50
+The rest of this paragraph discusses observations and
+direct-light estimation under stochastic sampling strategies.
+"""
+
+
+def hit(excerpt, *, page=2, status="verified"):
+    return {
+        "source_section_from_extracted_derivative_not_a_physical_page_claim": f"PDF page {page}",
+        "original_derived_excerpt": excerpt,
+        "physical_PDF_page_validation": {"status": status, "page": page},
+        "independent_physical_PDF_page_verified": status == "verified",
+    }
+
+
+def original(*hits):
+    return {
+        "original_path": "graphics/raytracing/volume.pdf",
+        "source_excerpt_candidates": list(hits),
+        "complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query": True,
+        "returned_extracted_source_passage_candidates": len(hits),
+        "independently_physically_verified_publisher_PDF_pages": sum(
+            x["independent_physical_PDF_page_verified"] for x in hits
+        ),
+        "existing_source_identity": "do-not-rewrite",
+    }
+
+
+def test_actual_toc_shape_labeled_navigation_only():
+    a = classify_pdf_source_excerpt(TOC, {"status": "verified", "page": 9})
+    assert a["classification"] == "probable_table_of_contents"
+    assert a["visible_dotted_leader_page_reference_lines"] >= 5
+    assert a["pdf_physical_page_location_verified"] is True
+    assert a["non_toc_excerpt_proves_factual_claim"] is False
+
+
+def test_actual_science_paragraph_not_mislabeled_as_toc():
+    a = classify_pdf_source_excerpt(BODY, {"status": "verified", "page": 368})
+    assert a["classification"] == "unclassified_original_text"
+    assert a["non_toc_excerpt_proves_factual_claim"] is False
+
+
+def test_single_dotted_line_in_real_paragraph_remains_uncategorized():
+    assert classify_pdf_source_excerpt(
+        BODY_WITH_ONE_DOTTED_LINE, {"status": "verified"}
+    )["classification"] == "unclassified_original_text"
+
+
+def test_bare_contents_heading_is_not_enough_to_claim_toc():
+    assert classify_pdf_source_excerpt(
+        "Table of Contents\nOne short useful paragraph, not an index.",
+        {"status": "verified"}
+    )["classification"] == "unclassified_original_text"
+
+
+def test_heading_plus_two_leaders_is_likely_contents():
+    a = classify_pdf_source_excerpt(
+        "Table of Contents\nChapter 1 .............. 12\nChapter 2 ............... 18\n",
+        {"status": "verified"},
+    )
+    assert a["classification"] == "probable_table_of_contents"
+
+
+def test_no_source_status_upgrade():
+    a = classify_pdf_source_excerpt(TOC, {"status": "unverified", "reason": "page text mismatch"})
+    assert a["pdf_physical_page_location_verified"] is False
+    assert a["publisher_intent_independently_inferred"] is False
+
+
+def test_source_order_unchanged_by_annotation_default():
+    src = original(hit(BODY, page=368), hit(TOC, page=9))
+    prior = deepcopy(src)
+    got = role_annotated_publisher_result(
+        src, separate_probable_toc=False, requested_passages=2
+    )
+    assert [x["physical_PDF_page_validation"]["page"] for x in got["source_excerpt_candidates"]] == [368, 9]
+    assert got["possible_toc_navigation_excerpts_separate_from_source_passages"] == []
+    assert got["independently_physically_verified_publisher_PDF_pages"] == 2
+    assert src == prior
+    assert got["existing_source_identity"] == "do-not-rewrite"
+
+
+def test_opt_in_separation_preserves_navigation_original_and_fills_body():
+    src = original(hit(TOC, page=9), hit(BODY, page=368),
+                   hit("A practical body passage with only one dotted line: ...... 10", page=370))
+    got = role_annotated_publisher_result(
+        src, separate_probable_toc=True, requested_passages=2
+    )
+    assert [x["physical_PDF_page_validation"]["page"]
+            for x in got["source_excerpt_candidates"]] == [368, 370]
+    assert [x["physical_PDF_page_validation"]["page"]
+            for x in got["possible_toc_navigation_excerpts_separate_from_source_passages"]] == [9]
+    assert got["independently_physically_verified_publisher_PDF_pages"] == 2
+    assert got["probable_toc_navigation_page_occurrences_in_separate_group"] == 1
+    assert got["pre_role_candidate_count"] == 3
+    assert len(src["source_excerpt_candidates"]) == 3
+
+
+def test_does_not_hide_unverified_physical_location():
+    src = original(hit(TOC, page=9, status="unverified"), hit(BODY, page=368))
+    got = role_annotated_publisher_result(
+        src, separate_probable_toc=True, requested_passages=1
+    )
+    assert got["probable_toc_navigation_page_occurrences_in_separate_group"] == 0
+    assert len(got["possible_toc_navigation_excerpts_separate_from_source_passages"]) == 1
+    assert len(got["source_excerpt_candidates"]) == 1
+
+
+@pytest.mark.parametrize("bad", [None, "", 12, "x"*2101])
+def test_reject_unbounded_or_missing_excerpts(bad):
+    with pytest.raises(ValueError):
+        classify_pdf_source_excerpt(bad, {"status": "verified"})
+
+
+def test_reject_corrupted_verified_flag_before_navigation():
+    bad = original(hit(BODY))
+    bad["source_excerpt_candidates"][0]["independent_physical_PDF_page_verified"] = False
+    with pytest.raises(ValueError, match="inconsistent"):
+        role_annotated_publisher_result(bad, separate_probable_toc=True, requested_passages=1)
+
+
+def test_reject_unverified_original_identity():
+    x = original(hit(BODY))
+    x["complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query"] = False
+    with pytest.raises(ValueError):
+        role_annotated_publisher_result(x, separate_probable_toc=True, requested_passages=1)
+
+
+def test_original_source_page_count_mismatch_fails_closed():
+    src = original(hit(BODY))
+    src["independently_physically_verified_publisher_PDF_pages"] = 0
+    with pytest.raises(ValueError, match="tally"):
+        role_annotated_publisher_result(
+            src, separate_probable_toc=True, requested_passages=1
+        )
+
+
+def test_original_source_candidate_count_mismatch_fails_closed():
+    src = original(hit(BODY))
+    src["returned_extracted_source_passage_candidates"] = 2
+    with pytest.raises(ValueError, match="counts"):
+        role_annotated_publisher_result(
+            src, separate_probable_toc=False, requested_passages=1
+        )
+
+
+def test_suppressed_toc_cannot_be_replaced_by_unrelated_work():
+    src = original(hit(TOC, page=9))
+    got = role_annotated_publisher_result(
+        src, separate_probable_toc=True, requested_passages=1
+    )
+    assert got["source_excerpt_candidates"] == []
+    assert len(got["possible_toc_navigation_excerpts_separate_from_source_passages"]) == 1
+    assert got["independently_physically_verified_publisher_PDF_pages"] == 0
+    assert got["probable_toc_navigation_page_occurrences_in_separate_group"] == 1
+    assert got["existing_source_identity"] == "do-not-rewrite"

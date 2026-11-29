@@ -24,6 +24,7 @@ from .large_original_source_lookup import (
     MAX_DERIVATIVE_BYTES, MAX_EXTENDED_ORIGINAL_MIB, MAX_ORIGINAL_BYTES,
     search_large_original_source,
 )
+from .pdf_source_navigation import role_annotated_publisher_result
 from .selected_original_source_comparison import (
     MAX_COMBINED_ORIGINAL_BYTES, compare_selected_original_sources,
 )
@@ -326,11 +327,14 @@ def discover_broad_original_pdf_sources(
     top_originals: int = 3, top_passages: int = 2,
     max_original_mib: int = 64,
     page_verifier: Callable | None = None,
+    separate_probable_toc: bool = False,
 ) -> dict:
     """Complete verified output only after existing per-PDF physical proof."""
     if (type(top_originals) is not int or not 1 <= top_originals <= MAX_SELECTED_DOCUMENTS
-            or type(top_passages) is not int or not 1 <= top_passages <= 3):
-        raise ValueError("one to three original PDF results requested")
+            or type(top_passages) is not int or not 1 <= top_passages <= 3
+            or type(separate_probable_toc) is not bool):
+        raise ValueError("one to three original PDF results and valid TOC mode required")
+    scanned_top = min(3, top_passages + (1 if separate_probable_toc else 0))
     start = time.monotonic()
     catalog_sha, receipt_sha = sha_file(catalog), sha_file(acquired_ledger)
     provisional, scope = shortlist_existing_originals(
@@ -355,7 +359,7 @@ def discover_broad_original_pdf_sources(
             original_root=original_root, derived_root=derived_root,
             catalog=catalog, acquired_ledger=acquired_ledger,
             source_map_db=source_map_db, native_db=native_db,
-            top=top_passages, page_verifier=page_verifier,
+            top=scanned_top, page_verifier=page_verifier,
             max_original_mib=max_original_mib,
         )]
     elif len(selected) >= 2:
@@ -364,7 +368,7 @@ def discover_broad_original_pdf_sources(
             original_root=original_root, derived_root=derived_root,
             catalog=catalog, acquired_ledger=acquired_ledger,
             source_map_db=source_map_db, native_db=native_db,
-            top_per_original=top_passages, max_original_mib=max_original_mib,
+            top_per_original=scanned_top, max_original_mib=max_original_mib,
             page_verifier=page_verifier,
         )
         results = evidence["independently_source_ranked_results_in_selected_order"]
@@ -376,6 +380,12 @@ def discover_broad_original_pdf_sources(
                 or result.get("derived_sha256") != row.derived_sha256
                 or result.get("complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query") is not True):
             raise ValueError("result is not the selected current original revision")
+    results = [
+        role_annotated_publisher_result(
+            result, separate_probable_toc=separate_probable_toc,
+            requested_passages=top_passages
+        ) for result in results
+    ]
     return {
         "schema": "kmd.optin_broad_original_body_pdf_source_discovery.v1",
         "query_sha256": hashlib.sha256(query.encode("utf8")).hexdigest(),
@@ -397,6 +407,11 @@ def discover_broad_original_pdf_sources(
         "physically_verified_pdf_page_occurrences": sum(
             r["independently_physically_verified_publisher_PDF_pages"] for r in results
         ),
+        "separate_probable_toc_requested": separate_probable_toc,
+        "probable_toc_physical_page_occurrences_separately_retained": sum(
+            r["probable_toc_navigation_page_occurrences_in_separate_group"] for r in results
+        ),
+        "non_toc_detection_is_not_factual_answer_proof": True,
         "complete_original_SHA_and_native_identity_before_after": bool(results),
         "candidate_source_derivatives_SHA_checked": True,
         "separate_SQlite_databases_not_atomic_cross_store": True,

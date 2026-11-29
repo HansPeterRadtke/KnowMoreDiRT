@@ -29,6 +29,8 @@ def main() -> None:
     p.add_argument("--folder", help="Optional literal source folder prefix, e.g. ai-agents/")
     p.add_argument("--top-originals", type=int, default=3)
     p.add_argument("--top-passages", type=int, default=2)
+    p.add_argument("--separate-probable-toc", action="store_true",
+                   help="Keep likely chapter contents excerpts in a labeled navigation group rather than a factual evidence group. It remains original-text-only heuristic.")
     p.add_argument("--max-original-mib", type=int, default=64,
                    help="Publisher original PDF streamed SHA cap per selected file (64 default, up to 384)")
     p.add_argument("--catalog", type=Path, default=Path("/data/infra/etc/knowledge-library-sources.json"))
@@ -52,6 +54,7 @@ def main() -> None:
         source_map_db=args.source_map, native_db=args.native_db,
         literal_directory=args.folder, top_originals=args.top_originals,
         top_passages=args.top_passages, max_original_mib=args.max_original_mib,
+        separate_probable_toc=args.separate_probable_toc,
     )
     result["checked_utc"] = datetime.now(timezone.utc).isoformat()
     payload = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode("utf8")
@@ -63,6 +66,7 @@ def main() -> None:
     print("APPROVED_PDF_SOURCE_CANDIDATES", result["matching_source_body_candidates_before_publisher_verification"])
     print("ORIGINALS_INDEPENDENTLY_VERIFIED", result["verified_originals_count"])
     print("PHYSICAL_PDF_PAGES_INDEPENDENTLY_VERIFIED", result["physically_verified_pdf_page_occurrences"])
+    print("PROBABLE_TOC_PAGES_IN_SEPARATE_NAVIGATION_GROUP", result["probable_toc_physical_page_occurrences_separately_retained"])
     print("UNVERIFIED_FULL_LIBRARY_RECALL_OR_FACTUAL_ANSWER_CLAIMED", False)
     print("UNCHANGED_NATIVE_INDEX_AND_SOURCE_DOCUMENTS", True)
     print("PRIVATE_EVIDENCE", destination)

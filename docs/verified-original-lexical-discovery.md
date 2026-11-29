@@ -221,10 +221,72 @@ private retrieval output, and licensed full text must not enter this Git
 repository. Existing source workers, model endpoints, backend ranking and
 download permissions remain unchanged.
 
+### Separate likely table-of-contents matches from source passages
+
+Original PDF search can correctly locate a physical page that is merely a
+chapter contents listing. A verified location does not mean its text is
+substantive evidence for an answer. The broad original-PDF reader now labels
+each selected current extracted excerpt with a conservative **navigation
+role**. This tests visible repeated dotted-leader, page-number lines and
+optionally a contents heading. A recognized layout is only
+\`probable_table_of_contents\`; everything else is
+\`unclassified_original_text\`, **not** \`verified factual answer\`.
+
+The default search keeps exactly the same source and passage order as
+before, merely adding the clearly qualified role labels. For questions
+where original chapter content rather than a contents listing is wanted,
+append \`--separate-probable-toc\`. The reader considers one additional
+publisher-verified candidate when the existing per-original limit permits
+it, keeps non-TOC-looking passages in their original order, and moves
+possible contents snippets into
+\`possible_toc_navigation_excerpts_separate_from_source_passages\` with their
+unchanged original-page proof. The original PDF and navigation results are
+**never** deleted or replaced with different sources; the separate group
+remains available for genuine table-of-contents questions. The main group
+may be shorter than requested if only contents-style excerpts were
+available. Both groups are location candidates, not independent factual
+claim verification. A non-TOC label does not establish that the body
+passage is relevant, true, not quoted or from the correct version.
+
+Example on Raspi, after the normal local resource-broker admission:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python \
+  scripts/raspi_broad_original_pdf_source_search.py \
+  --query 'multiple importance sampling direct light estimation' \
+  --folder 'graphics/' --max-original-mib 384 \
+  --top-originals 3 --top-passages 2 --separate-probable-toc \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-PRIVATE-CHECK.json
+~~~
+
+The frozen November twenty-ninth Ray Tracing Gems II query formerly
+returned publisher physical PDF pages 368 and 9 in the same passage group;
+page 9 is a table of contents with eleven visible page-number dot leaders.
+With the optional separation, the current original and SHA-based identity
+remain unchanged, ordinary page results are 368 and 370, and original
+physical page 9 remains in the explicitly labeled navigation group. Five
+other selected publisher originals were independently rehashed; an
+unrelated speaker-diarization research query preserved its same original
+source paths and six physical page numbers. The unrelated negative query
+still returned no citations. All source identities and proof bytes remain
+in a private acceptance receipt, never in this repository. Only one
+recognizable TOC occurred in the previously frozen twenty-three verified
+page *occurrences*; that is not representative corpus-wide accuracy,
+recall, nor a guarantee of identifying all publisher contents layouts.
+
+This optional step does **not** modify the installed default native search,
+add a language model, alter writer processes or indexing, pin cross-store
+atomic source-map/FileDB generation, or upgrade extracted text into a
+scientifically verified claim. Regression checks include count consistency,
+a mistaken PDF-page-proof flag, fragmentary TOCs, ordinary chapter prose,
+a single dotted line, and preservation of genuine navigation evidence.
+
 Regression:
 
 ~~~bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
   /data/venvs/home-hans-dev/bin/python -m pytest -q \
-  tests/filesystem_database/test_broad_original_pdf_source_lookup.py
+  tests/filesystem_database/test_broad_original_pdf_source_lookup.py \
+  tests/filesystem_database/test_pdf_source_navigation.py
 ~~~

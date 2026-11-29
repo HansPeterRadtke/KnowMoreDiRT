@@ -155,6 +155,11 @@ def test_full_read_only_orchestrator_uses_selected_exact_revision(tmp_path,monke
             {"original_path":path,"original_sha256":meta[path][0],
              "derived_sha256":meta[path][1],
              "independently_physically_verified_publisher_PDF_pages":1,
+             "returned_extracted_source_passage_candidates":1,
+             "source_excerpt_candidates":[{
+               "original_derived_excerpt":"Verified actual reference passage on this page",
+               "physical_PDF_page_validation":{"status":"verified","page":1},
+               "independent_physical_PDF_page_verified":True}],
              "complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query":True}
             for path in original_paths]}
     monkeypatch.setattr(mod,"compare_selected_original_sources",fake_compare)

@@ -1,0 +1,115 @@
+"""Conservative PDF excerpt navigation-role diagnostics.
+
+Original, derivative and physical page identities are established by the
+separate original-PDF reader. This helper detects *likely* table-of-contents
+layout within its returned source excerpt. A location proof and the absence
+of an obvious TOC layout do NOT entail a user-visible factual claim.
+
+No network, model, database read or document modification.
+"""
+from __future__ import annotations
+
+import re
+
+# Most publisher chapter-contents lists have multiple lines consisting of
+# a heading, repeated dot leaders, and a page reference. The conservative
+# threshold intentionally misses unusual TOCs rather than mislabeling prose.
+_DOTTED_PAGE = re.compile(
+    r"(?im)^[ \t]*[^\r\n]{0,240}?(?:\.{5,}|(?:[ \t]*\.[ \t]*){5,})"
+    r"[ \t]*(?:[0-9]{1,5}|[ivxlcdm]{1,12})[ \t]*$"
+)
+_CONTENTS_HEADING = re.compile(r"(?im)^\s*(?:table of )?contents\s*$")
+_MAX_EXCERPT = 2100
+_ROLE = "probable_table_of_contents"
+
+
+def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
+    """Mark a probable TOC without ever upgrading an excerpt to a fact.
+
+    The physical-PDF-page validator result must remain attached unchanged.
+    A role inferred from PDF-extracted text is not separately attested
+    publisher intent or a claim-entailment/accuracy judgment.
+    """
+    if (not isinstance(excerpt, str) or not excerpt or len(excerpt) > _MAX_EXCERPT
+            or not isinstance(page_proof, dict)
+            or page_proof.get("status") not in ("verified", "unverified")):
+        raise ValueError("original excerpt role requires bounded verified-reader input")
+    leader_count = len(_DOTTED_PAGE.findall(excerpt))
+    has_heading = bool(_CONTENTS_HEADING.search(excerpt))
+    probable = leader_count >= 3 or (has_heading and leader_count >= 2)
+    return {
+        "classification": _ROLE if probable else "unclassified_original_text",
+        "visible_dotted_leader_page_reference_lines": leader_count,
+        "contents_heading_in_excerpt": has_heading,
+        "pdf_physical_page_location_verified": page_proof["status"] == "verified",
+        "classification_from_current_sha_attested_extracted_excerpt_only": True,
+        "publisher_intent_independently_inferred": False,
+        "non_toc_excerpt_proves_factual_claim": False,
+        "classification_is_conservative_navigation_hint_not_semantic_answer": True,
+    }
+
+
+def role_annotated_publisher_result(
+    original: dict, *, separate_probable_toc: bool, requested_passages: int
+) -> dict:
+    """Keep all verified source locations; optionally separate TOC-like hits.
+
+    The original reader has already reverified publisher/derivative SHA, the
+    unique native source identity and each candidate's physical-page status.
+    Re-sorting is not requested: the source's ranking is preserved within
+    each group. No candidate is replaced with another work.
+    """
+    if (not isinstance(original, dict)
+            or original.get("complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query") is not True
+            or type(separate_probable_toc) is not bool
+            or type(requested_passages) is not int
+            or not 1 <= requested_passages <= 3):
+        raise ValueError("unverified publisher result or invalid TOC separation")
+    raw = original.get("source_excerpt_candidates")
+    if not isinstance(raw, list) or len(raw) > 5:
+        raise ValueError("unbounded or missing original passage list")
+    expected_count = original.get("returned_extracted_source_passage_candidates")
+    expected_verified = original.get("independently_physically_verified_publisher_PDF_pages")
+    if (type(expected_count) is not int or expected_count != len(raw)
+            or type(expected_verified) is not int
+            or not 0 <= expected_verified <= len(raw)):
+        raise ValueError("original reader result counts inconsistent")
+    annotated = []
+    for row in raw:
+        if not isinstance(row, dict):
+            raise ValueError("untrusted original passage")
+        proof = row.get("physical_PDF_page_validation")
+        role = classify_pdf_source_excerpt(row.get("original_derived_excerpt"), proof)
+        if row.get("independent_physical_PDF_page_verified") is not (proof["status"] == "verified"):
+            raise ValueError("source physical-page proof flag inconsistent")
+        annotated.append({**row, "pdf_source_excerpt_role": role})
+    if sum(row["physical_PDF_page_validation"]["status"] == "verified"
+           for row in annotated) != expected_verified:
+        raise ValueError("original reader physically verified page tally changed")
+    if separate_probable_toc:
+        navigational = [row for row in annotated
+                        if row["pdf_source_excerpt_role"]["classification"] == _ROLE]
+        retained = [row for row in annotated
+                    if row["pdf_source_excerpt_role"]["classification"] != _ROLE][:requested_passages]
+    else:
+        navigational = []
+        retained = annotated[:requested_passages]
+    physical_count = sum(
+        row["physical_PDF_page_validation"]["status"] == "verified" for row in retained
+    )
+    navigation_physical_count = sum(
+        row["physical_PDF_page_validation"]["status"] == "verified"
+        for row in navigational
+    )
+    return {
+        **original,
+        "source_excerpt_candidates": retained,
+        "independently_physically_verified_publisher_PDF_pages": physical_count,
+        "returned_extracted_source_passage_candidates": len(retained),
+        "possible_toc_navigation_excerpts_separate_from_source_passages": navigational,
+        "pre_role_candidate_count": len(raw),
+        "probable_toc_navigation_page_occurrences_in_separate_group": navigation_physical_count,
+        "possible_toc_annotation_uses_current_source_excerpts_not_model": True,
+        "no_original_excerpts_rewritten_or_cited_as_proven_facts": True,
+        "original_PDF_physical_page_proofs_unchanged_by_role_annotation": True,
+    }
