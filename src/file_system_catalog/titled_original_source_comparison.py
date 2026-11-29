@@ -23,7 +23,7 @@ from .selected_original_source_comparison import (
     MAX_COMBINED_ORIGINAL_BYTES,compare_selected_original_sources,
 )
 from .publisher_firstunit_discovery import validate_literal_source_directory_prefix
-from .source_review_audit import sha_file
+from .source_review_audit import safe_file,sha_file
 
 
 def discover_and_compare_approved_originals(
@@ -91,6 +91,12 @@ def discover_and_compare_approved_originals(
             raise ValueError('title candidate lacks an approved original PDF with rights provenance')
         if item.size>selected_limit:
             raise ValueError('title-selected publisher PDF exceeds bounded source original size before hashing')
+        # Catalog/ledger metadata can become stale independently of the
+        # physical original. An oversized replacement must be rejected by
+        # stat() before a content-addressed reader hashes its bytes.
+        physical=safe_file(original_root,item.path)
+        if physical.stat().st_size!=item.size:
+            raise ValueError('title-selected original physical bytes disagree with completed acquisition before hashing')
         total_original_bytes+=item.size
         if total_original_bytes>MAX_COMBINED_ORIGINAL_BYTES:
             raise ValueError('title-selected publisher originals exceed aggregate prehash source budget')

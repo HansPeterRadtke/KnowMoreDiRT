@@ -347,9 +347,10 @@ unacquired PDF, missing rights or fewer than the required number
 of fully verified selected originals; the complete request fails
 instead. A title with no matches or an escaped folder produces
 **no** private report and no fabricated original citation. Before
-hashing any selected large publisher PDF, an independent metadata-only
-title preselection checks each candidate's original byte budget AND
-the combined source-file budget. The actual SHA-verified title search
+hashing any selected large publisher PDF, independent approved-title
+metadata **and actual on-disk file-size** checks reject a changed or
+oversized candidate and enforce the combined source-file budget.
+The actual SHA-verified title search
 must subsequently return those **same ranked original paths**, not
 skip a stale title and silently substitute an unrelated third book.
 Malformed metadata, queries, sizes or title-rank drift fail closed.

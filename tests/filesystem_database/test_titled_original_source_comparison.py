@@ -189,6 +189,15 @@ class TitledSourceComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'aggregate prehash'):
                     self.run_search()
 
+    def test_claimed_original_size_does_not_hide_larger_physical_file_before_hashing(self):
+        path=self.paths[0]
+        f=self.f.records[path]['source']
+        f.write_bytes(f.read_bytes()+b' unapproved original file size expansion')
+        with mock.patch.object(titled,'search_original_catalog',
+                               side_effect=AssertionError('must refuse stale original size before original full SHA')):
+            with self.assertRaisesRegex(ValueError,'physical bytes disagree'):
+                self.run_search()
+
     def test_title_rank_drift_cannot_substitute_another_selected_book(self):
         actual=titled.search_original_catalog
         def swapped_rank(**args):
