@@ -27,6 +27,8 @@ _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _NATIVE_DATABASE = "Original KnowMoreDiRT FileDB (single canonical semantic database)"
 _CATALOG_SCHEMA = "kmd.optional_approved_original_catalog_metadata_navigation.v1"
 _MAX_PASSAGE_BYTES = 128 * 1024
+UNIT_DB_DEFAULT = Path('/data/var/knowmoredirt/knowledge-library/semantic/retrieval-units.sqlite3')
+UNIT_ROOT_DEFAULT = Path('/data/var/knowmoredirt/knowledge-library/semantic/retrieval-units')
 
 
 def _sha(value: str) -> str:
@@ -214,23 +216,28 @@ def combine_verified_navigation(*, native: dict, catalog: dict,
 def verify_current_native_chunk_spans(
     *, path: str, expected_original_sha256: str, expected_derived_sha256: str,
     expected_native_file_id: int, chunks: list[dict], derived_root: Path,
-    source_map: sqlite3.Connection, native: sqlite3.Connection
+    source_map: sqlite3.Connection, native: sqlite3.Connection,
+    unit_db: sqlite3.Connection, unit_root: Path,
 ) -> int:
-    """Check EACH displayed native chunk against current exact derivative bytes.
+    """Recheck native bytes at their *actual original source backing*.
 
-    Source-map revision and all selected original/derivative bytes were
-    validated by the same operation before this helper. This additional
-    check prevents an unchanged publisher PDF with a newly extracted
-    derivative from making an old native passage look current. It still
-    is not a cross-database atomic generation or factual interpretation.
+    Direct native chunks have current full-derivative character offsets.
+    Historical staged overview chunks have original-source-unit offsets,
+    and an older overview producer stripped leading whitespace without
+    updating the recorded offset. Reproduce the installed native reader's
+    strict *exact SHA* recovery over 1-4 chars or the actual leading
+    indentation (bounded to 256); never approximate passage text.
+    A current publisher original and full derivative SHA, exact unit
+    original/source SHA and native file identity remain mandatory. Even
+    a successful source-body hash is not a physical PDF page or answer fact.
     """
     path = _safe_path(path)
     _sha(expected_original_sha256)
     _sha(expected_derived_sha256)
     _original_id(expected_native_file_id)
     if (not isinstance(chunks,list) or not 1 <= len(chunks) <= 30
-            or source_map.execute('PRAGMA query_only').fetchone() != (1,)
-            or native.execute('PRAGMA query_only').fetchone() != (1,)):
+            or any(c.execute('PRAGMA query_only').fetchone() != (1,)
+                   for c in (source_map,native,unit_db))):
         raise ValueError("unbounded or writable native source passage proof")
     rows = source_map.execute(
         'SELECT source_sha256,derived_sha256,derived_path,status '
@@ -239,19 +246,17 @@ def verify_current_native_chunk_spans(
     if (len(rows) != 1 or rows[0][0] != expected_original_sha256
             or rows[0][1] != expected_derived_sha256 or rows[0][3] != 'complete'):
         raise ValueError("current extracted source revision changed after native query")
-    derived = safe_file(Path(derived_root), rows[0][2])
-    if derived.stat().st_size > 64 * 1024 * 1024:
+    derivative = safe_file(Path(derived_root), rows[0][2])
+    if derivative.stat().st_size > 64 * 1024 * 1024:
         raise ValueError("current extracted source text exceeds bounded native span proof")
-    # Hash the actual bytes used to reconstruct each native character span;
-    # no second generated summary or OCR is involved.
-    raw = derived.read_bytes()
+    raw = derivative.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_derived_sha256:
         raise ValueError("current extracted source derivative changed during native proof")
     try:
-        text = raw.decode('utf-8','strict')
+        derived_text = raw.decode('utf-8','strict')
     except UnicodeError as exc:
         raise ValueError("native original source derivative is not valid UTF-8") from exc
-    seen=set()
+    seen = set()
     for record in chunks:
         if not isinstance(record,dict):
             raise ValueError("invalid native chunk verification record")
@@ -261,18 +266,64 @@ def verify_current_native_chunk_spans(
                 or chunk_id in seen):
             raise ValueError("duplicate or untrusted native chunk identity")
         seen.add(chunk_id)
-        native_rows=native.execute(
-            'SELECT filesystem_entry_id,start_char,end_char,text_sha256,content_sha256 '
+        native_rows = native.execute(
+            'SELECT filesystem_entry_id,start_char,end_char,text_sha256,'
+            'content_sha256,content_object_id,collection_id,chunk_index '
             'FROM content_chunks WHERE chunk_id=?',(chunk_id,)
         ).fetchall()
         if len(native_rows)!=1:
             raise ValueError("native original source chunk is no longer unique")
-        owner,start,end,source_sha,content_sha=native_rows[0]
+        (owner,start,end,source_sha,content_sha,content_object_id,
+         collection_id,index) = native_rows[0]
         if (type(owner) is not int or owner!=expected_native_file_id
                 or type(start) is not int or type(end) is not int
-                or not 0<=start<end<=len(text)
+                or type(index) is not int or index < 0
                 or source_sha!=passage_sha or content_sha!=expected_original_sha256
-                or hashlib.sha256(text[start:end].encode('utf-8')).hexdigest()!=passage_sha):
+                or not isinstance(content_object_id,str)
+                or not content_object_id.startswith('sha256:')
+                or not isinstance(collection_id,str)):
+            raise ValueError("native source passage no longer matches current source identity")
+        unit_sha = _sha(content_object_id[len('sha256:'):])
+        unit_rows = unit_db.execute(
+            'SELECT unit_path,original_path,original_sha256,mode,unit_sha256,bytes '
+            'FROM units WHERE unit_sha256=?',(unit_sha,)
+        ).fetchall()
+        if len(unit_rows)!=1:
+            raise ValueError("native chunk staged source unit no longer unique")
+        (unit_path,unit_original,unit_original_sha,mode,source_unit_sha,
+         unit_bytes) = unit_rows[0]
+        if (unit_original!=path or unit_original_sha!=expected_original_sha256
+                or source_unit_sha!=unit_sha
+                or mode not in ('overview','full')
+                or not collection_id.endswith(':'+mode)
+                or type(unit_bytes) is not int or not 1<=unit_bytes<=64*1024*1024):
+            raise ValueError("native staged source unit no longer matches publisher source revision")
+        direct = mode=='full' or (mode=='overview' and index>=500000)
+        if direct:
+            text = derived_text
+        else:
+            unit_file = safe_file(Path(unit_root),unit_path)
+            if unit_file.stat().st_size!=unit_bytes:
+                raise ValueError("staged original source unit size changed")
+            unit_raw = unit_file.read_bytes()
+            if hashlib.sha256(unit_raw).hexdigest()!=unit_sha:
+                raise ValueError("staged original source unit bytes changed")
+            try:
+                text = unit_raw.decode('utf-8','strict')
+            except UnicodeError as exc:
+                raise ValueError("invalid staged original source unit UTF-8") from exc
+        if not 0 <= start < end <= len(text) or end-start>65536:
+            raise ValueError("native passage recorded offsets outside current original source backing")
+        offsets=[0,1,-1,2,-2,3,-3,4,-4]
+        window=text[start:min(len(text),start+256)]
+        indentation=len(window)-len(window.lstrip())
+        if indentation>4:
+            offsets.append(indentation)
+        if not any(
+            0<=start+shift<end+shift<=len(text)
+            and hashlib.sha256(text[start+shift:end+shift].encode('utf-8')).hexdigest()==passage_sha
+            for shift in offsets
+        ):
             raise ValueError("native source passage no longer matches exact current source bytes")
     return len(seen)
 
@@ -280,7 +331,8 @@ def verify_current_native_chunk_spans(
 def final_rehash_selected_originals(
     combined: dict, *, source_catalog: Path, acquired_ledger: Path,
     original_root: Path, derived_root: Path, source_map: Path, native_db: Path,
-    max_original_mib: int = 96
+    max_original_mib: int = 96,
+    unit_db: Path = UNIT_DB_DEFAULT, unit_root: Path = UNIT_ROOT_DEFAULT,
 ) -> dict:
     """Recheck ALL selected original bytes/identities after BOTH query calls.
 
@@ -308,7 +360,9 @@ def final_rehash_selected_originals(
     indexed = {item.path: item for item in rows}
     output = []
     checked_native_chunks = 0
-    with closing(_read_only(source_map)) as sm, closing(_read_only(native_db)) as native:
+    with (closing(_read_only(source_map)) as sm,
+          closing(_read_only(native_db)) as native,
+          closing(_read_only(unit_db)) as units):
         for item in candidates:
             if not isinstance(item, dict):
                 raise ValueError("untrusted combined document candidate")
@@ -344,7 +398,8 @@ def final_rehash_selected_originals(
                     expected_derived_sha256=current["current_derivative_sha256"],
                     expected_native_file_id=current["native_original_file_id"],
                     chunks=native_chunks,derived_root=derived_root,
-                    source_map=sm,native=native)
+                    source_map=sm,native=native,
+                    unit_db=units,unit_root=unit_root)
             output.append({
                 "original_path": path, "publisher_original_sha256": current["original_sha256"],
                 "native_original_file_id": current["native_original_file_id"],

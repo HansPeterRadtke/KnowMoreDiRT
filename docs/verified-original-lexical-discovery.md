@@ -553,8 +553,16 @@ completed acquisition/rights receipt. It rehashes the whole original
 publisher file, whole current extracted derivative when available and
 checks the unique native FileDB entry. For each displayed native passage,
 it also rechecks the exact current native chunk ID, original file ID,
-character offsets and complete passage SHA against the current extracted
-publisher source bytes *after* both channels have finished. A changed
+character offsets and complete passage SHA against its **actual source
+backing** after both channels finish. Direct chunks use the current
+extracted publisher text; older staged-overview chunks use the exact
+current SHA-attested original source-unit file and its original-source
+identity. Earlier importers sometimes removed up to four leading spaces
+(or deterministic source indentation under two hundred fifty-six chars)
+without advancing the stored native offsets. The checker accepts only
+the installed reader's same bounded whitespace shifts when the
+*entire passage SHA-256 matches exactly*, not fuzzy similarity or
+arbitrary offset search. A changed
 original revision, extracted derivative SHA, native chunk/source span,
 extraction state, original ID, catalog/receipt revision, untrusted
 publisher metadata or over-budget original fails closed.

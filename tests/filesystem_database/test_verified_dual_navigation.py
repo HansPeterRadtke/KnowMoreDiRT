@@ -433,19 +433,33 @@ class CurrentNativeSourceByteSpanTests(unittest.TestCase):
         self.derived.write_text(self.text,encoding='utf-8')
         self.sm=sqlite3.connect(':memory:')
         self.native=sqlite3.connect(':memory:')
+        self.units=sqlite3.connect(':memory:')
+        self.unit_root=self.root/'units'
+        self.unit_root.mkdir()
+        self.unit_file=self.unit_root/'staged.txt'
+        self.unit_file.write_text(self.text,encoding='utf-8')
+        self.unit_sha=hashlib.sha256(self.unit_file.read_bytes()).hexdigest()
         self.addCleanup(self.sm.close)
         self.addCleanup(self.native.close)
+        self.addCleanup(self.units.close)
         self.sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,status TEXT)')
         self.sm.execute('INSERT INTO originals VALUES (?,?,?,?,?)',
                         (self.path,self.original_sha,self.derived_sha,'doc.txt','complete'))
-        self.native.execute('CREATE TABLE content_chunks(chunk_id TEXT,filesystem_entry_id INTEGER,start_char INTEGER,end_char INTEGER,text_sha256 TEXT,content_sha256 TEXT)')
-        self.native.execute('INSERT INTO content_chunks VALUES (?,?,?,?,?,?)',
-                            ('chunk-101',self.native_file_id,self.start,self.end,
-                             self.chunk_sha,self.original_sha))
+        self.native.execute('CREATE TABLE content_chunks(chunk_id TEXT,filesystem_entry_id INTEGER,start_char INTEGER,end_char INTEGER,text_sha256 TEXT,content_sha256 TEXT,content_object_id TEXT,collection_id TEXT,chunk_index INTEGER)')
+        self.native.execute('INSERT INTO content_chunks VALUES (?,?,?,?,?,?,?,?,?)',
+            ('chunk-101',self.native_file_id,self.start,self.end,
+             self.chunk_sha,self.original_sha,'sha256:'+self.unit_sha,
+             'raspi-original-books-semantic-content-v1:overview',500100))
+        self.units.execute('CREATE TABLE units(unit_path TEXT,original_path TEXT,original_sha256 TEXT,mode TEXT,unit_sha256 TEXT,bytes INTEGER)')
+        self.units.execute('INSERT INTO units VALUES (?,?,?,?,?,?)',
+            ('staged.txt',self.path,self.original_sha,'overview',
+             self.unit_sha,self.unit_file.stat().st_size))
         self.sm.commit()
         self.native.commit()
+        self.units.commit()
         self.sm.execute('PRAGMA query_only=ON')
         self.native.execute('PRAGMA query_only=ON')
+        self.units.execute('PRAGMA query_only=ON')
 
     def check(self,chunks=None,expected_derived=None):
         return target.verify_current_native_chunk_spans(
@@ -456,7 +470,8 @@ class CurrentNativeSourceByteSpanTests(unittest.TestCase):
             chunks=[{'native_chunk_id':'chunk-101','source_passage_sha256':self.chunk_sha}]
                    if chunks is None else chunks,
             derived_root=self.derivative_root,
-            source_map=self.sm,native=self.native)
+            source_map=self.sm,native=self.native,
+            unit_db=self.units,unit_root=self.unit_root)
 
     def mutate(self,connection,sql,args=()):
         connection.execute('PRAGMA query_only=OFF')
@@ -522,6 +537,55 @@ class CurrentNativeSourceByteSpanTests(unittest.TestCase):
         self.mutate(self.sm,'UPDATE originals SET derived_sha256=?',(newhash,))
         with self.assertRaisesRegex(ValueError,'not valid UTF-8'):
             self.check(expected_derived=newhash)
+
+    def test_current_direct_source_indentation_shift_plus_one_exact_hash_accepted(self):
+        self.mutate(self.native,'UPDATE content_chunks SET start_char=?,end_char=?',
+                    (self.start-1,self.end-1))
+        self.assertEqual(1,self.check())
+
+    def test_old_legacy_source_unit_backing_hash_checked_not_full_derivative_offsets(self):
+        self.mutate(self.native,'UPDATE content_chunks SET chunk_index=?',(0,))
+        self.assertEqual(1,self.check())
+
+    def test_legacy_source_unit_changed_bytes_fails_closed(self):
+        self.mutate(self.native,'UPDATE content_chunks SET chunk_index=?',(0,))
+        self.unit_file.write_text(self.text+'changed',encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'size changed'):
+            self.check()
+
+    def test_legacy_source_unit_manifest_unapproved_original_sha_rejected(self):
+        self.mutate(self.native,'UPDATE content_chunks SET chunk_index=?',(0,))
+        self.mutate(self.units,'UPDATE units SET original_sha256=?',('f'*64,))
+        with self.assertRaisesRegex(ValueError,'staged source unit'):
+            self.check()
+
+    def test_legacy_source_unit_wrong_original_path_fails_closed(self):
+        self.mutate(self.native,'UPDATE content_chunks SET chunk_index=?',(0,))
+        self.mutate(self.units,'UPDATE units SET original_path=?',('unrelated.pdf',))
+        with self.assertRaisesRegex(ValueError,'staged source unit'):
+            self.check()
+
+    def test_staged_source_unit_missing_from_current_manifest_fails_closed(self):
+        self.mutate(self.units,'DELETE FROM units')
+        with self.assertRaisesRegex(ValueError,'no longer unique'):
+            self.check()
+
+    def test_unverified_large_native_offset_shift_beyond_source_reader_boundary_fails(self):
+        self.mutate(self.native,'UPDATE content_chunks SET start_char=?,end_char=?',
+                    (self.start-12,self.end-12))
+        with self.assertRaisesRegex(ValueError,'exact current source bytes'):
+            self.check()
+
+    def test_native_unit_content_object_ref_changes_rejected(self):
+        self.mutate(self.native,'UPDATE content_chunks SET content_object_id=?',
+                    ('sha256:'+'e'*64,))
+        with self.assertRaisesRegex(ValueError,'no longer unique'):
+            self.check()
+
+    def test_native_unit_mode_mismatch_against_collection_fails(self):
+        self.mutate(self.units,'UPDATE units SET mode=?',('full',))
+        with self.assertRaisesRegex(ValueError,'staged source unit'):
+            self.check()
 
     def test_no_original_page_or_source_text_claim_from_native_span_proof(self):
         self.assertEqual(1,self.check())
