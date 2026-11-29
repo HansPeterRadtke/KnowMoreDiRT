@@ -1406,7 +1406,14 @@ publisher originals against their *actual complete SHA*, completed
 acquisition receipt, the current source-map original revision and a
 unique original file ID in the canonical KnowMoreDiRT native FileDB.
 For extracted originals it also checks the complete current extracted
-derivative SHA. For extraction-error originals it explicitly labels
+derivative SHA. The source-map may legitimately use a deterministic
+source-SHA-bound **ocr-verified** sidecar instead of the usual
+original-path-plus-text extension: only that exact approved OCR path
+binding is accepted, and machine OCR is explicitly labeled **not
+publisher-authored text**. The original UniMLVG ICCV PDF's current OCR
+sidecar passed full original/derived SHA and unique native ID verification;
+this did **not** establish any source quote, figure or physical PDF page.
+For extraction-error originals the tool explicitly labels
 the text as unavailable and supplies **no source excerpt**, factual
 answer, PDF page citation or invented text confidence. A filename or
 curated title remains discovery metadata, not a quote or evidence for

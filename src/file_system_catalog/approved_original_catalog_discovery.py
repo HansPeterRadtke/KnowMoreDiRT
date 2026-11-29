@@ -203,13 +203,28 @@ def verify_original_identity(item: AcquiredOriginal, *, original_root: Path,
         raise ValueError('source-map original SHA, kind or extraction status changed')
     derived_status = 'publisher_extraction_unavailable'
     if status == 'complete':
-        if (derived_path != path + '.txt' or not isinstance(derived_sha, str)
-                or _SHA.fullmatch(derived_sha) is None):
-            raise ValueError('complete original has no source-map derivative')
+        # The existing authorized ICCV 2025 OCR promotion stores verified
+        # machine text in a source-hash-bound sidecar, NOT path + ".txt".
+        # Accept ONLY its deterministic original path/source SHA binding:
+        # neither arbitrary extracted files nor stale OCR can masquerade
+        # as the current original. Machine OCR remains non-authoritative.
+        standard = path + '.txt'
+        ocr_verified = (
+            'ocr-verified/'
+            + hashlib.sha256(path.encode('utf8')).hexdigest()[:20]
+            + '-' + item.sha256[:16] + '.txt'
+        )
+        if not isinstance(derived_sha, str) or _SHA.fullmatch(derived_sha) is None:
+            raise ValueError('complete original has no valid derivative SHA')
+        if derived_path == standard:
+            derived_status = 'current_extracted_derivative_full_SHA_verified'
+        elif kind == 'pdf' and derived_path == ocr_verified:
+            derived_status = 'current_machine_OCR_sidecar_full_SHA_verified_not_publisher_prose'
+        else:
+            raise ValueError('complete original derivative does not match approved source-bound path')
         derived = safe_file(derived_root, derived_path)
         if sha_file(derived) != derived_sha:
             raise ValueError('current complete original derivative differs from source map')
-        derived_status = 'current_extracted_derivative_full_SHA_verified'
     else:
         if derived_path is not None or derived_sha is not None:
             raise ValueError('failed extraction unexpectedly claims verified text')

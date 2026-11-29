@@ -171,6 +171,47 @@ class ApprovedOriginalCatalogNavigationTests(unittest.TestCase):
         self.assertNotIn(path,[x['original_path'] for x in found['source_originals']])
         self.assertTrue(any(x['original_path']==path for x in found['skipped_unverified_candidates']))
 
+    def test_current_OCR_sidecar_requires_exact_source_identity_and_is_not_citable(self):
+        path='graphics/clothing-ray-wave-rendering.pdf'
+        source=self.records[path]['source']
+        osha=self.records[path]['receipt']['sha256']
+        derived_relative=(
+            'ocr-verified/'
+            + hashlib.sha256(path.encode('utf8')).hexdigest()[:20]
+            + '-' + osha[:16] + '.txt'
+        )
+        sidecar=self.derived/derived_relative
+        sidecar.parent.mkdir(parents=True,exist_ok=True)
+        sidecar.write_text(
+            '[[SOURCE UNIT: OCR PDF page 1 (machine recognition)]]\n'
+            'Untrusted machine transcription, not a verified literal publisher quote. '
+            'Extracted characters in this isolated test do not establish a physical PDF page.'
+        )
+        derived_sha=sha(sidecar.read_bytes())
+        with sqlite3.connect(self.sm) as db:
+            db.execute(
+                "UPDATE originals SET status='complete',derived_path=?,"
+                "derived_sha256=?,error=NULL WHERE source_path=?",
+                (derived_relative,derived_sha,path))
+        result=self.search('ray wave cloth rendering')
+        best=next(z for z in result['source_originals'] if z['original_path']==path)
+        self.assertEqual('complete',best['source_map_extraction_status'])
+        self.assertEqual(
+            'current_machine_OCR_sidecar_full_SHA_verified_not_publisher_prose',
+            best['extracted_text_status'])
+        self.assertEqual(derived_sha,best['current_derivative_sha256'])
+        self.assertTrue(best['no_original_document_excerpt_extracted_or_quoted'])
+        self.assertFalse(best['physical_PDF_page_verified'])
+        self.assertFalse(best['factual_answer_verified'])
+        # A changed or arbitrary OCR relative name cannot be smuggled in,
+        # even when its bytes happen to match the current text SHA.
+        with sqlite3.connect(self.sm) as db:
+            db.execute('UPDATE originals SET derived_path=? WHERE source_path=?',
+                       ('ocr-verified/other-origin.txt',path))
+        changed=self.search('ray wave cloth rendering')
+        self.assertNotIn(path,[z['original_path'] for z in changed['source_originals']])
+        self.assertIn(path,[z['original_path'] for z in changed['skipped_unverified_candidates']])
+
     def test_untrusted_catalogue_title_and_duplicate_originals_fail(self):
         original=json.loads(self.manifest.read_text())
         bad=deepcopy(original)
