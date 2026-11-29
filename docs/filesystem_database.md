@@ -1380,6 +1380,68 @@ lookup; if an original or derivative changes later, it must be reverified
 before being cited. The corpus remains automatically incremented by the
 existing KnowMoreDiRT workers, not by this optional read-only search.
 
+### Approved original metadata-only navigation, including visually unreadable originals
+
+A downloaded publisher original does not cease to exist when extracted text is
+unusable. Some approved PDFs are figure-only, image-only, or have unsafe
+extraction artifacts, so the canonical source map correctly records an
+extraction **error** instead of inventing a searchable body. Existing native
+semantic and first-source-unit search must not claim they indexed that text.
+
+Use the **independent, opt-in** one-shot original catalogue lookup to find
+these already-acquired files by approved title, basename or original folder
+name, without any OCR, language model, network request or persistent index:
+
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/data/src/github/KnowMoreDiRT/src:/data/src/github/KnowMoreDiRT \
+      /data/var/knowmoredirt/semantic-venv/bin/python \
+      /data/src/github/KnowMoreDiRT/scripts/raspi_approved_original_catalog_discovery.py \
+      --query 'realistic cloth rendering ray wave hybrid shading model' \
+      --top 5 \
+      --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-original-catalog.json
+
+This ranks a temporary FTS5 index of the **existing** curated original
+acquisition catalog and approved completed downloader ledger; it does not
+read or index the original's prose. The operator validates selected
+publisher originals against their *actual complete SHA*, completed
+acquisition receipt, the current source-map original revision and a
+unique original file ID in the canonical KnowMoreDiRT native FileDB.
+For extracted originals it also checks the complete current extracted
+derivative SHA. For extraction-error originals it explicitly labels
+the text as unavailable and supplies **no source excerpt**, factual
+answer, PDF page citation or invented text confidence. A filename or
+curated title remains discovery metadata, not a quote or evidence for
+a claim. Publisher URLs are shown only as approved catalog metadata;
+the command does not visit or download them. Existing rights notes
+describe provenance and limitations, not new redistribution or model
+training permissions.
+
+The result is bounded to ten current documents, with an optional exact
+original-folder --path-prefix scope ending in a slash. Metadata BM25
+scores are not probabilities or comparable to existing native/firstunit
+semantic ranks. An unavailable source, source-map revision mismatch,
+changed publisher bytes, unapproved acquisition or nonunique native
+ID is rejected rather than silently substituted. Original and native
+database rows are rechecked after selection, but independently committed
+source-map and native SQLite databases are **not** proven to share one
+atomic generation.
+
+Two real already acquired examples are the 2025 original ray-wave
+realistic cloth-rendering paper and the Philippine Revised Corporation
+Code's approved original PDF. Both have approved files, existing
+download receipts and unique native file IDs, but current source-map
+extraction-error status because reliable text is unavailable. The
+original-only catalog lookup returned the intended PDF **first** for
+each matching title question, with current full SHA and source identity
+rechecked. With the same questions restricted to their original publisher
+folders, the ordinary literal and Porter first-unit text channels returned
+other indexed documents but omitted both visual-only PDFs because neither
+has an approved extracted source unit; the independent metadata-only rank
+retrieved the exact approved original in both cases. This is source-file
+navigation coverage, **not** an improvement in factual page-level answers.
+It has **not** extracted those PDFs, verified their figures,
+verified a legal interpretation or upgraded their textual indexing.
+Ordinary original file/folder search remains available unchanged.
+
 ### Original PDF physical-page bounds: legacy extraction provenance faults, November 21
 
 The optional source lookup now performs an **independent original-PDF
