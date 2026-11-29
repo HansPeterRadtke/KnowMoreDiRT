@@ -243,6 +243,79 @@ remain independently committed, so these repeated readbacks do not
 promise an atomic shared immutable generation. The original file/folder
 and ordinary grep search continue to work.
 
+### Compare two or three explicitly selected original PDFs without model summaries
+
+When a question spans a few *known* books, the opt-in
+raspi_selected_original_pdf_source_comparison.py command searches
+each current, already acquired original separately and returns a
+single private report with distinct publisher source page evidence.
+This extends the one-original full-source reader above, not the live
+native semantic index or general all-library search.
+
+    KMD=/data/src/github/KnowMoreDiRT
+    PY=/data/var/knowmoredirt/semantic-venv/bin/python
+    "$PY" "$KMD/scripts/raspi_selected_original_pdf_source_comparison.py" \
+      --original-path graphics/raytracing/2019-ray-tracing-gems-i.pdf \
+      --original-path graphics/raytracing/ray-tracing-gems-ii.pdf \
+      --query 'multiple importance sampling balance heuristic ray tracing' \
+      --max-original-mib 384 --top-per-original 2 \
+      --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-two-books-proof.json
+
+Only **two or three distinct explicit, safe relative publisher PDF paths**
+are accepted. They must appear in the existing approved original catalog
+and completed acquisition ledger, each with a nonempty recorded rights note,
+current completed extracted text and a unique canonical native FileDB ID.
+Individual limits are the existing 64-MiB publisher original default
+(with optional explicitly selected 384-MiB streamed original SHA bound),
+24-MiB extracted text and the established physical PDF-page verifier.
+Additionally the **combined selected originals may not exceed 640 MiB**
+and their combined derived-text inputs may not exceed **48 MiB**. At
+most **three source excerpts per original** are returned. The
+tool fails before searching if a selected source or total memory/byte
+budget exceeds a bound; it never skips a bad selection to fabricate a
+partial comparison.
+
+The implementation calls the unchanged single-original
+source-evidence and physical PDF-page checker separately for each
+approved selection. After ALL per-book retrievals it rereads every
+selected original's complete physical publisher file SHA and current
+derived text SHA, acquisition catalog/receipt, source-map revision and
+unique native file ID. This catches a previously searched original
+changing during a later book's scan. A missing or untrusted PDF page
+is marked unverified and a query with no source matches returns zero
+passages, not a proxy title quote. **No cross-book score is fused**:
+per-original ranks remain independent, and matching an original page
+does not establish that a subsequent AI answer is correct. The two
+live SQLite databases still lack a shared atomic source generation.
+
+On November twenty-ninth, the actual approved *Ray Tracing Gems* volume
+one and volume two were searched for multiple importance sampling.
+The first returned independently original-verified PDF pages
+**575 and 576**, the second **373 and 376**. A separate query about
+ray-traced soft shadows returned physically checked pages **192 and
+209** in volume one and **339 and 424** in volume two. Both publisher
+originals and their current extracted text were full-SHA checked,
+together with acquisition rights, source-map and native file IDs
+**7604 and 7605**. An unrelated prespecified hard-negative query
+returned **zero** source passages and **zero** claimed physical pages.
+The physical excerpts prove source location only, not figure
+interpretation or factual-answer entailment. No new books, model
+jobs, OCR, reindexing, persistent second index or worker restarts
+occurred. Ordinary file, grep and native retrieval remain available.
+
+The same current operator also physically source-verified two approved
+2026 adaptive retrieval papers for the common query about retrieval
+cost, quality and latency. Original *SPARKLE* pages **8 and 14**
+describe the paper's agentic retrieval choices, and *Retriever
+Portfolios* original pages **2 and 3** include its adaptive router
+and selected parallel retriever pipeline. The real source-map
+original and extracted SHA and native FileDB IDs **2821 and 3983**
+were rechecked after both searches. These are **inspectable original
+paper locations and candidate research leads**, not a reproduced
+benchmark, guarantee of relative method superiority, or actual model
+deployment. Existing private search receipts provide individual
+original PDF page digests without publishing protected source text.
+
 ## Source-complete concise retry and ranking rejection evidence, November 2026
 
 [The summarization recovery and ranking audit](kmd-summary-retry-and-ranking-audit-2026-11-07.md)
