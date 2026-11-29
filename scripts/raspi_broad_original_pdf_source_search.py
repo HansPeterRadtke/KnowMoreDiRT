@@ -27,6 +27,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--query", required=True, help="Narrow natural-language text phrase or keywords")
     p.add_argument("--folder", help="Optional literal source folder prefix, e.g. ai-agents/")
+    p.add_argument("--require-all-terms", action="store_true",
+                   help="Opt in to requiring all query terms in one bounded original-source text window")
+    p.add_argument("--anchor-term",
+                   help="One exact query word (four+ characters) required by strict mode; narrows candidate scanning only")
     p.add_argument("--top-originals", type=int, default=3)
     p.add_argument("--top-passages", type=int, default=2)
     p.add_argument("--separate-probable-toc", action="store_true",
@@ -55,6 +59,7 @@ def main() -> None:
         literal_directory=args.folder, top_originals=args.top_originals,
         top_passages=args.top_passages, max_original_mib=args.max_original_mib,
         separate_probable_toc=args.separate_probable_toc,
+        require_all_terms=args.require_all_terms, anchor_term=args.anchor_term,
     )
     result["checked_utc"] = datetime.now(timezone.utc).isoformat()
     payload = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode("utf8")

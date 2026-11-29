@@ -63,14 +63,27 @@ def _search_terms(query: str) -> tuple[str, ...]:
     return terms
 
 
-def _score_original_body(blob: bytes, terms: tuple[str, ...]):
+def _score_original_body(
+    blob: bytes, terms: tuple[str, ...], *,
+    require_all_terms: bool = False, anchor_term: str | None = None,
+):
     """Only publisher-derived SOURCE UNIT body terms, not our metadata header."""
     text = blob.decode("utf8", "strict")
     start = text.find("[[SOURCE UNIT:")
     if start == -1 or start > 32768:
         return None
-    body = _UNIT.sub(" ", text[start:]).casefold()
-    anchor = max((t for t in terms if len(t) >= 4), key=lambda t: (len(t), t))
+    # Strict matches must not combine independent PDF source units/pages.
+    # The historical default deliberately retains its previous normalized
+    # single-space boundaries and is left unchanged.
+    body = _UNIT.sub("\x00" if require_all_terms else " ", text[start:]).casefold()
+    if (type(require_all_terms) is not bool
+            or anchor_term is not None and (
+                not require_all_terms or not isinstance(anchor_term, str)
+                or anchor_term not in terms or len(anchor_term) < 4)):
+        raise ValueError("explicit lexical anchor must be a query term in all-terms mode")
+    anchor = anchor_term or max(
+        (t for t in terms if len(t) >= 4), key=lambda t: (len(t), t)
+    )
     boundary = lambda t: re.compile(r"(?<!\w)" + re.escape(t) + r"(?!\w)")
     anchors = boundary(anchor)
     patterns = [(t, boundary(t)) for t in terms]
@@ -80,12 +93,19 @@ def _score_original_body(blob: bytes, terms: tuple[str, ...]):
         positions_checked += 1
         if positions_checked > MAX_ANCHOR_OCCURRENCES:
             raise ValueError("document has too many lexical anchors; narrow the question")
-        a = max(0, occurrence.start() - WINDOW_BEFORE)
-        b = min(len(body), occurrence.end() + WINDOW_AFTER)
+        if require_all_terms:
+            left = body.rfind("\x00", 0, occurrence.start()) + 1
+            right = body.find("\x00", occurrence.end())
+            right = len(body) if right == -1 else right
+        else:
+            left, right = 0, len(body)
+        a = max(left, occurrence.start() - WINDOW_BEFORE)
+        b = min(right, occurrence.end() + WINDOW_AFTER)
         window = body[a:b]
         found = [(t, match.start()) for t, rx in patterns if (match := rx.search(window))]
         # A generic one-term match is useful only if it is that exact term.
-        if len(found) < (1 if len(terms) == 1 else 2):
+        minimum = len(terms) if require_all_terms else (1 if len(terms) == 1 else 2)
+        if len(found) < minimum:
             continue
         span = max(pos for _, pos in found) - min(pos for _, pos in found)
         # Phrase bonus is a tie breaker, not source truth or confidence.
@@ -155,8 +175,9 @@ def _grep_derived_candidates(
 def _grep_filter_secondary_terms(
     *, root: Path, candidate_paths: list[str], other_terms: tuple[str, ...],
     grep_executable: str = "/usr/bin/grep",
+    require_every_term: bool = False,
 ) -> list[str]:
-    """Keep ONLY files containing anchor plus at least one other query term.
+    """Keep files containing a second term, or all terms when explicitly required.
 
     This is a lossless prerequisite for our two-distinct-term source-window
     rule; reading thousands of anchor-only complete PDFs in Python is
@@ -164,6 +185,8 @@ def _grep_filter_secondary_terms(
     This is an optimization of provisional candidate selection, not an
     approximate top-k or altered source result score.
     """
+    if type(require_every_term) is not bool:
+        raise ValueError("invalid optional exact term intersection policy")
     if not other_terms:
         return list(candidate_paths)
     if (grep_executable != "/usr/bin/grep" or not Path(grep_executable).is_file()
@@ -183,25 +206,38 @@ def _grep_filter_secondary_terms(
     env={**os.environ,"LC_ALL":"C.UTF-8"}
     for start in range(0,len(checked),128):
         batch=checked[start:start+128]
-        argv=[grep_executable,"-IilZF"]
-        for term in other_terms:
-            argv.extend(["-e",term])
-        argv.extend(["--",*(absname for _,absname in batch)])
-        result=subprocess.run(argv,capture_output=True,check=False,timeout=120,env=env)
-        if result.returncode not in (0,1) or result.stderr:
-            raise ValueError("source secondary fixed-term scanner failed; refusing partial results")
-        if result.returncode==1:
-            if result.stdout:raise ValueError("unexpected no-match secondary output")
-            continue
-        output=result.stdout.split(b"\0")
-        if output[-1]!=b"":raise ValueError("unterminated secondary source file name")
-        output.pop()
         expected={absname for _,absname in batch}
-        for raw in output:
-            returned=os.fsdecode(raw)
-            if returned not in expected:
-                raise ValueError("unapproved secondary derivative filename")
-            matched.add(returned)
+        # OR is the historical default. In explicit strict mode, intersect
+        # separate fixed-term grep results: each requested word is required
+        # somewhere in the same *file*. The final Python window still checks
+        # exact full terms together within one bounded original-source span.
+        termgroups=((term,) for term in other_terms) if require_every_term else (other_terms,)
+        cumulative=None
+        for termgroup in termgroups:
+            argv=[grep_executable,"-IilZF"]
+            for term in termgroup:
+                argv.extend(["-e",term])
+            argv.extend(["--",*sorted(expected)])
+            result=subprocess.run(argv,capture_output=True,check=False,timeout=120,env=env)
+            if result.returncode not in (0,1) or result.stderr:
+                raise ValueError("source secondary fixed-term scanner failed; refusing partial results")
+            if result.returncode==1:
+                if result.stdout:raise ValueError("unexpected no-match secondary output")
+                local=set()
+            else:
+                output=result.stdout.split(b"\0")
+                if output[-1]!=b"":raise ValueError("unterminated secondary source file name")
+                output.pop()
+                local=set()
+                for raw in output:
+                    returned=os.fsdecode(raw)
+                    if returned not in expected:
+                        raise ValueError("unapproved secondary derivative filename")
+                    local.add(returned)
+            cumulative=local if cumulative is None else cumulative & local
+            if not cumulative:
+                break
+        matched.update(cumulative or ())
     return [rel for rel,absname in checked if absname in matched]
 
 def shortlist_existing_originals(
@@ -209,6 +245,7 @@ def shortlist_existing_originals(
     catalog: Path, acquired_ledger: Path, source_map_db: Path,
     literal_directory: str | None = None, max_original_mib: int = 64,
     matched_paths: list[str] | None = None,
+    require_all_terms: bool = False, anchor_term: str | None = None,
 ) -> tuple[list[ScoredPDF], dict]:
     """Return provisional full-body lexical candidates (NOT attested citations).
 
@@ -217,6 +254,14 @@ def shortlist_existing_originals(
     approved/acquired source metadata is checked before source-body scoring.
     """
     terms = _search_terms(query)
+    if (require_all_terms is True and
+            len(query_terms(query, max_terms=MAX_QUERY_TERMS+1)) > MAX_QUERY_TERMS):
+        raise ValueError("strict all-query-terms discovery requires at most eight unique content terms")
+    if (type(require_all_terms) is not bool
+            or anchor_term is not None and (
+                not require_all_terms or not isinstance(anchor_term,str)
+                or anchor_term not in terms or len(anchor_term)<4)):
+        raise ValueError("custom exact lexical anchor requires strict all-terms mode")
     if (type(max_original_mib) is not int
             or not 1 <= max_original_mib <= MAX_EXTENDED_ORIGINAL_MIB):
         raise ValueError("invalid bounded publisher PDF size limit")
@@ -249,7 +294,7 @@ def shortlist_existing_originals(
                     # exact publisher-text lookup, not silently treated as prose.
                     continue
                 revisions[path] = (source_sha, derived_sha, int(size), chars)
-    anchor = max((t for t in terms if len(t) >= 4), key=lambda t: (len(t), t))
+    anchor = anchor_term or max((t for t in terms if len(t) >= 4), key=lambda t: (len(t), t))
     anchor_candidates=None
     if matched_paths is None:
         matched_paths = _grep_derived_candidates(
@@ -260,6 +305,7 @@ def shortlist_existing_originals(
             matched_paths=_grep_filter_secondary_terms(
                 root=derived_root,candidate_paths=matched_paths,
                 other_terms=tuple(t for t in terms if t!=anchor),
+                require_every_term=require_all_terms,
             )
     if anchor_candidates is None:
         anchor_candidates=len(matched_paths) if isinstance(matched_paths,list) else None
@@ -294,7 +340,9 @@ def shortlist_existing_originals(
         blob = derivative.read_bytes()
         if len(blob) != derivative_bytes or hashlib.sha256(blob).hexdigest() != derived_sha:
             raise ValueError("candidate original derivative changed or fails current source-map SHA")
-        score = _score_original_body(blob, terms)
+        score = _score_original_body(
+            blob, terms, require_all_terms=require_all_terms, anchor_term=anchor_term
+        )
         if score is None:
             errors["no_body_or_local_match"] += 1
             continue
@@ -314,6 +362,10 @@ def shortlist_existing_originals(
         "source_body_lexical_matches": len(matches),
         "skipped": errors,
         "query_terms": terms,
+        "all_terms_required_in_one_local_original_window": require_all_terms,
+        "strict_terms_restricted_to_one_original_source_unit": require_all_terms,
+        "chosen_literal_anchor_term": anchor,
+        "all_terms_requirement_is_not_semantic_completeness": True,
         "match_window_characters_at_most": WINDOW_BEFORE + WINDOW_AFTER + len(anchor),
         "candidate_rank_not_a_semantic_score_or_original_page_citation": True,
         "source_map_and_native_FileDB_not_a_shared_atomic_generation": True,
@@ -328,11 +380,13 @@ def discover_broad_original_pdf_sources(
     max_original_mib: int = 64,
     page_verifier: Callable | None = None,
     separate_probable_toc: bool = False,
+    require_all_terms: bool = False, anchor_term: str | None = None,
 ) -> dict:
     """Complete verified output only after existing per-PDF physical proof."""
     if (type(top_originals) is not int or not 1 <= top_originals <= MAX_SELECTED_DOCUMENTS
             or type(top_passages) is not int or not 1 <= top_passages <= 3
-            or type(separate_probable_toc) is not bool):
+            or type(separate_probable_toc) is not bool
+            or type(require_all_terms) is not bool):
         raise ValueError("one to three original PDF results and valid TOC mode required")
     scanned_top = min(3, top_passages + (1 if separate_probable_toc else 0))
     start = time.monotonic()
@@ -342,6 +396,7 @@ def discover_broad_original_pdf_sources(
         catalog=catalog, acquired_ledger=acquired_ledger,
         source_map_db=source_map_db, literal_directory=literal_directory,
         max_original_mib=max_original_mib,
+        require_all_terms=require_all_terms, anchor_term=anchor_term,
     )
     selected = []
     cumulative = 0
@@ -412,6 +467,9 @@ def discover_broad_original_pdf_sources(
             r["probable_toc_navigation_page_occurrences_in_separate_group"] for r in results
         ),
         "non_toc_detection_is_not_factual_answer_proof": True,
+        "all_query_terms_required_in_one_original_source_window": require_all_terms,
+        "literal_source_anchor_term": scope["chosen_literal_anchor_term"],
+        "strict_exact_word_matching_does_not_establish_semantic_recall": True,
         "complete_original_SHA_and_native_identity_before_after": bool(results),
         "candidate_source_derivatives_SHA_checked": True,
         "separate_SQlite_databases_not_atomic_cross_store": True,

@@ -282,6 +282,52 @@ scientifically verified claim. Regression checks include count consistency,
 a mistaken PDF-page-proof flag, fragmentary TOCs, ordinary chapter prose,
 a single dotted line, and preservation of genuine navigation evidence.
 
+### Optional exact all-term source-body search
+
+The full PDF discovery defaults to a deliberately broad lexical navigation
+search: a candidate can match any two query content terms in a bounded
+extracted-source window. A narrow technical question can explicitly require
+**every unique content term** to occur in the *same original PDF SOURCE UNIT*
+by passing `--require-all-terms`. The parser drops ordinary common connective
+words, requires at most eight distinct remaining terms and refuses a longer
+strict request rather than silently omitting a ninth word. This is a
+source-word filter, **not semantic entailment**: paraphrases, equation-only
+pages, alternate spellings, missing OCR, and differently worded legitimate
+sources will not necessarily match. No document is called irrelevant merely
+because it fails that strict query. An empty result is **not** evidence that
+the corpus lacks the topic.
+
+A caller can additionally provide `--anchor-term cards` where `cards` is
+one literal content term from the query. Strict all-term search must find
+every query term, so selecting which one to scan first does not relax that
+filter. The default longer-term anchor remains unchanged when the option
+is absent. The source lookup uses bounded fixed-term GNU grep over already
+present PDF derivatives, optionally intersecting all candidate file names
+before the private Python source-window check. Exact text/body hashes,
+approved rights, native FileDB identity, physical publisher PDF page proof,
+source revision and per-original byte limits remain in force. The strict
+window stops at an original PDF source-unit/page boundary, preventing
+a term from page one being combined with a different word on page two
+and mistaken for an in-context passage. No other document type or model
+is silently introduced.
+
+For the already acquired local library, the optional entrypoint is
+`scripts/raspi_broad_original_pdf_source_search.py`; for a fixed
+technical term example, pass
+`--query 'tool cards visualization' --require-all-terms --anchor-term cards`
+and normal bounded `--top-originals`, `--top-passages` and `--output`
+arguments. Large scans still require broker admission before running.
+Outputs are private source receipts, never an automatic model answer.
+
+When not opted in, original full-body, title, and summary search
+rankings remain untouched. Separate probable table-of-contents navigation
+is independently selectable; it neither claims factual evidence nor drops
+publisher source locations. Distinguish exact-word lexical recall within
+one original source unit, document identification, physical-page validation,
+and the much harder task of a **correct answer**. Never transfer narrow
+source-word success rates to general question-answering accuracy.
+
+
 Regression:
 
 ~~~bash

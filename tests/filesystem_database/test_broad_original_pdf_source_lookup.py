@@ -206,3 +206,124 @@ def test_secondary_filter_rejects_symlinked_results(tmp_path):
     with pytest.raises(ValueError):
         mod._grep_filter_secondary_terms(
             root=d,candidate_paths=["linked.pdf.txt"],other_terms=("agent",))
+
+
+def test_optin_strict_full_source_window_does_not_change_default():
+    s = _text("Tool cards provide interactive visualization of tool actions.")
+    other = _text("Tool cards offer useful documentation but no drawings.")
+    terms = ("tool", "cards", "visualization")
+    assert mod._score_original_body(s, terms, require_all_terms=True, anchor_term="cards")[0] == 3
+    assert mod._score_original_body(s, terms) is not None
+    assert mod._score_original_body(other, terms) is None
+    assert mod._score_original_body(
+        other, terms, require_all_terms=True, anchor_term="cards"
+    ) is None
+
+
+def test_strict_term_anchor_is_interchangeable_when_source_window_is_same():
+    s = _text("Tool cards provide interactive visualization of tool actions.")
+    terms = ("tool", "cards", "visualization")
+    assert mod._score_original_body(s, terms, require_all_terms=True, anchor_term="cards") == \
+           mod._score_original_body(s, terms, require_all_terms=True, anchor_term="visualization")
+
+
+def test_optin_all_terms_must_be_in_same_bounded_context():
+    s = _text("Tool " + "x" * 2400 + " cards visualization")
+    terms = ("tool", "cards", "visualization")
+    assert mod._score_original_body(s, terms) is not None
+    assert mod._score_original_body(s, terms, require_all_terms=True) is None
+
+
+@pytest.mark.parametrize("invalid", ["nonsense", "to", "CARDS", "cards\\n", ""])
+def test_strict_rejects_incorrect_anchor_or_short_anchor(invalid):
+    with pytest.raises(ValueError):
+        mod._score_original_body(
+            _text("tool cards visualization"),("tool","cards","visualization"),
+            require_all_terms=True,anchor_term=invalid,
+        )
+
+
+def test_strict_rejects_unauthorized_anchor_in_default_search(tmp_path):
+    r=_fixture(tmp_path,{"ai-agents/a.pdf":"tool cards visualization"})
+    with pytest.raises(ValueError):
+        mod.shortlist_existing_originals(
+            query="tool cards visualization",anchor_term="cards",
+            **{k:v for k,v in r.items() if k!="native_db"}
+        )
+
+
+def test_optional_all_terms_source_screen_uses_exact_intersection(tmp_path):
+    d=tmp_path/"derived"
+    d.mkdir()
+    cases={
+        "all.pdf.txt":"Tool cards enable visualization of actions.",
+        "partial.pdf.txt":"Tool cards are useful.",
+        "different.pdf.txt":"Cardiovascular diagrams provide visualization of tool use.",
+        "anchor-only.pdf.txt":"Useful cards.",
+    }
+    for name,content in cases.items():(d/name).write_text(content)
+    anchor=mod._grep_derived_candidates(root=d,term="cards",literal_directory=None)
+    loose=mod._grep_filter_secondary_terms(
+        root=d,candidate_paths=anchor,other_terms=("tool","visualization"))
+    strict=mod._grep_filter_secondary_terms(
+        root=d,candidate_paths=anchor,other_terms=("tool","visualization"),
+        require_every_term=True)
+    assert set(loose)=={"all.pdf.txt","partial.pdf.txt"}
+    assert strict==["all.pdf.txt"]
+    assert mod._score_original_body(
+        _text(cases["all.pdf.txt"]),("tool","cards","visualization"),
+        require_all_terms=True,anchor_term="cards",
+    ) is not None
+
+
+def test_strict_acquired_ranked_candidates_preserve_exact_approved_scope(tmp_path):
+    a="ai-agents/primary.pdf"
+    b="ai-agents/partial.pdf"
+    c="graphics/other.pdf"
+    env=_fixture(tmp_path,{
+       a:"Tool cards provide visualization for users.",
+       b:"Tool visualization offers some useful guidance.",
+       c:"Tool cards provide visualization for testers.",
+    })
+    loose, _=mod.shortlist_existing_originals(
+        query="tool cards visualization",
+        matched_paths=[a+".txt",b+".txt",c+".txt"],
+        **{k:v for k,v in env.items() if k!="native_db"})
+    strict, m=mod.shortlist_existing_originals(
+        query="tool cards visualization", require_all_terms=True,anchor_term="cards",
+        matched_paths=[a+".txt",b+".txt",c+".txt"],
+        **{k:v for k,v in env.items() if k!="native_db"})
+    assert set(v.path for v in loose)=={a,b,c}
+    assert {v.path for v in strict}=={a,c}
+    assert m["all_terms_required_in_one_local_original_window"] is True
+    assert m["chosen_literal_anchor_term"]=="cards"
+    scope, _=mod.shortlist_existing_originals(
+        query="tool cards visualization",require_all_terms=True,anchor_term="cards",
+        literal_directory="ai-agents/",matched_paths=[a+".txt",b+".txt"],
+        **{k:v for k,v in env.items() if k!="native_db"})
+    assert [r.path for r in scope]==[a]
+
+
+
+def test_strict_requires_terms_within_one_original_pdf_source_unit():
+    derived = (
+        "KMD source provenance\n[[SOURCE UNIT: PDF page 1]]\n"
+        "Tool cards are described here.\n"
+        "[[SOURCE UNIT: PDF page 2]]\n"
+        "Visualization is separately described later."
+    ).encode()
+    words = ("tool","cards","visualization")
+    assert mod._score_original_body(derived,words) is not None
+    assert mod._score_original_body(
+        derived,words,require_all_terms=True,anchor_term="cards"
+    ) is None
+
+
+def test_strict_does_not_silently_drop_ninth_required_term(tmp_path):
+    r = _fixture(tmp_path,{"ai-agents/a.pdf":"alpha beta gamma delta epsilon zeta eta theta iota"})
+    with pytest.raises(ValueError,match="eight"):
+        mod.shortlist_existing_originals(
+            query="alpha beta gamma delta epsilon zeta eta theta iota",
+            require_all_terms=True,
+            **{k:v for k,v in r.items() if k!="native_db"}
+        )
