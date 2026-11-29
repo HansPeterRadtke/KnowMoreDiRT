@@ -533,3 +533,71 @@ remains unclassified. A verified physical page is not a verified
 interpretation of a scientific result. These small preselected examples
 do **not** establish corpus-wide false-positive rates, semantic answer
 accuracy, improved global rank or equal-budget top-k accuracy.
+
+### Opt-in native passage plus approved-original title fallback
+
+The command scripts/raspi_verified_dual_original_navigation.py adds one
+**read-only, broker-admitted, optional** parallel navigation view. It calls
+the unchanged installed Raspi original-passage E5 reader, then the existing
+approved-original title/filename catalog. It preserves their independent
+native *passage* rank and acquired *document title* rank, and lists
+catalog-only candidates after native originals without pretending their
+scores are comparable. A catalog-only result is an **original document
+locator**, not a quote, correct answer or publisher PDF page citation.
+The normal original files, grep and current installed native search remain
+unchanged.
+
+After both independent searches, the operator reopens source-map and
+FileDB query-only and verifies every displayed original against the
+completed acquisition/rights receipt. It rehashes the whole original
+publisher file, whole current extracted derivative when available and
+checks the unique native FileDB entry. For each displayed native passage,
+it also rechecks the exact current native chunk ID, original file ID,
+character offsets and complete passage SHA against the current extracted
+publisher source bytes *after* both channels have finished. A changed
+original revision, extracted derivative SHA, native chunk/source span,
+extraction state, original ID, catalog/receipt revision, untrusted
+publisher metadata or over-budget original fails closed.
+Queries are bounded to ten results per channel and an explicit streamed
+source size per displayed file (default ninety-six MiB; allowed up to
+two hundred fifty-six MiB). A locked native database causes a **failed**
+request rather than an unverified fallback.
+
+Run this *only* as a broker-registered CPU/model job with an approved,
+private, not-yet-existing output path, for example:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python -B \
+  scripts/raspi_verified_dual_original_navigation.py \
+  --query 'What indicators reveal that a lengthy tool-using AI agent run appears polished but still has not resolved its task?' \
+  --top 5 --max-original-mib 96 \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_UNIQUE_PRIVATE_NAVIGATION.json
+~~~
+
+The inner command does **not** reserve resources by itself. The caller
+must use the documented Raspi resource-broker-job admission before launch,
+verify the exact running owner job and lease, and release only its own
+unused secure reservation after proven job exit. Preserve the two ongoing
+original summary workers and other local model consumers. The result
+contains *no source passage prose* and is private; use separately
+physically verified original PDF pages for research claims.
+
+In the November twenty-ninth current-approved original test, an earlier
+fixed question about a seemingly finished but unresolved long-horizon
+agent had **no matching source in the top five native passages**. The
+optional approved-title fallback returned its original *Polished but
+Unresolved* at metadata rank one. Five independently native-verified
+passage originals plus five independently acquired catalog-title
+originals were rechecked after both queries: ten unique source SHA,
+derivative and native FileDB IDs passed. It is one preselected
+source-navigation example, **not** a blind corpus accuracy estimate,
+cross-database atomic snapshot, full-source scientific attribution,
+new global ranker or license to download unauthorized books.
+
+The live native FileDB still uses a rollback (DELETE) SQLite journal,
+while the separately updated source map uses WAL. A concurrent source
+writer can lock the native database, particularly during long global
+foreign-key scans. A failed read cannot be counted as completed database
+integrity verification. Do not change the live journaling mode or stop
+resident workers merely to force this optional search.
