@@ -336,3 +336,76 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
   tests/filesystem_database/test_broad_original_pdf_source_lookup.py \
   tests/filesystem_database/test_pdf_source_navigation.py
 ~~~
+
+
+### Revalidate an archived original-PDF citation before reusing it
+
+An archived original-PDF source-search receipt proves a prior source state,
+not a permanent citation. The new `scripts/raspi_revalidate_original_pdf_receipt.py`
+re-checks the **current** approved original publisher file, extracted text,
+source-map revision, acquisition rights, publisher URL/title, native FileDB
+original ID and every previously verified original PDF page. The returned
+private attestation contains only source identity hashes and physical page
+numbers; it does not replace the saved source-search receipt or redistribute
+original publisher excerpts.
+
+Every selected publisher PDF and extracted original is fully rehashed. The
+original extracted source-unit boundary, saved character offsets, excerpt
+SHA, context and page proof must agree. The original publisher PDF pages
+are re-extracted independently, and their page-text checksums, page numbers,
+excerpt coordinates and location basis must still match the archived proof.
+A previously unverified location remains unverified even if a later reader
+can locate it. Selected original/source-map/native identities are verified
+again *after* page reads. Any changed original, extracted content, rights
+or URL/title, native identity, page proof or saved source interval is
+rejected. The tool fails closed and does not create a falsely verified
+replacement citation.
+
+Typical Raspi invocation, using a broker lease before large PDF verification:
+
+~~~bash
+PYTHONDWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python \
+  scripts/raspi_revalidate_original_pdf_receipt.py \
+  --receipt /data/var/knowmoredirt/knowledge-library/search-audit/OLD_PRIVATE_PDF_SEARCH.json \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_PRIVATE_REVALIDATION.json
+~~~
+
+The revalidator supports **three established original-PDF search receipt
+formats**: one explicitly selected original, an explicit two- or three-book
+comparison, and broad original-PDF discovery with optional strict terms or
+separately retained contents navigation. Other publisher-report, generated
+answer and arbitrary JSON schemas are not silently accepted as evidence.
+An older, pre-navigation full-text search receipt was also independently
+revalidated, without changing the protected original.
+An older direct Adobe original PBR guide revalidated three PDF page
+occurrences; a separate two-book Ray Tracing Gems comparison revalidated
+four original physical page occurrences.
+
+This one-shot tool accepts at most three original PDFs, six passage
+locations per original, 384 MiB of each original, 640 MiB total original
+bytes, and 48 MiB of derivative text. Existing originals are SHA-streamed;
+only a bounded derivative enters memory. The input and output remain in the
+private source-audit tree, and previous receipt bytes are preserved.
+
+On November twenty-ninth, three earlier saved searches independently
+revalidated six current original PDFs and thirteen original physical PDF
+page occurrences, including a contents listing kept in a separate
+navigation group. A deliberately forged copy of one previous PDF-page
+text checksum was refused and no falsely verified output was created.
+The real originals were untouched. Isolated tests reject stale original
+bytes, altered extracted text, revoked/changed rights and URLs, changed
+native identities, corrupted saved excerpts, cross-page fragments and
+mid-verification source changes.
+
+This is **not** an immutable atomic source generation across separate
+source-map/native SQLite stores, a factual answer validator, a guarantee
+of future source stability or proof that an empty old search means the
+current library lacks the answer. Standard folder/grep and source-text
+search remain independently available.
+
+Regression:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests/filesystem_database   /data/venvs/home-hans-dev/bin/python -m pytest -q   tests/filesystem_database/test_frozen_original_pdf_receipt_check.py
+~~~
