@@ -84,6 +84,21 @@ class PublisherRevisionSearchTests(unittest.TestCase):
         self.original = corpus/self.names[0]
         self.derivative = cache/"text"/"0.txt"
 
+    def add_current_source_body_character_counts(self):
+        # This fixture originally put 20,000 characters into two much
+        # shorter synthetic originals. That conflicts with the production
+        # rule that a complete root must at least cover the full body.
+        # The source map's body-character count excludes any generated
+        # provenance header; these test derivatives have no such header.
+        with sqlite3.connect(self.cli.SOURCE_MAP) as source_map:
+            source_map.execute(
+                "ALTER TABLE originals ADD COLUMN text_characters INTEGER NOT NULL DEFAULT 0")
+            for n,path in enumerate(self.names):
+                text=(self.cli.CACHE/'text'/f'{n}.txt').read_text(encoding='utf8')
+                source_map.execute(
+                    "UPDATE originals SET text_characters=? WHERE source_path=?",
+                    (len(text),path))
+
     def search(self, *, top=1, facets=False):
         return self.cli._search_impl(SimpleNamespace(query=self.query, top=top,
             with_facets=facets, nodes_per_original=4))
@@ -136,8 +151,7 @@ class PublisherRevisionSearchTests(unittest.TestCase):
                 writer.execute('ROLLBACK')
 
     def test_native_status_waits_past_default_five_seconds_and_reports_real_source_roots(self):
-        with sqlite3.connect(self.cli.SOURCE_MAP) as meta:
-            meta.execute('ALTER TABLE originals ADD COLUMN text_characters INTEGER NOT NULL DEFAULT 20000')
+        self.add_current_source_body_character_counts()
         writer=sqlite3.connect(self.cli.DB,isolation_level=None,timeout=2)
         self.addCleanup(writer.close)
         writer.execute('BEGIN EXCLUSIVE')
@@ -174,8 +188,7 @@ class PublisherRevisionSearchTests(unittest.TestCase):
         # This is a different SQLite database from the native vector store.
         # A legitimate original-source metadata update can hold its own
         # DELETE-journal exclusive lock beyond the old five-second default.
-        with sqlite3.connect(self.cli.SOURCE_MAP) as meta:
-            meta.execute('ALTER TABLE originals ADD COLUMN text_characters INTEGER NOT NULL DEFAULT 20000')
+        self.add_current_source_body_character_counts()
         source_writer=sqlite3.connect(self.cli.SOURCE_MAP,isolation_level=None,timeout=2)
         self.addCleanup(source_writer.close)
         self.assertEqual('delete',source_writer.execute('PRAGMA journal_mode').fetchone()[0])
@@ -207,8 +220,7 @@ class PublisherRevisionSearchTests(unittest.TestCase):
                 source_writer.execute('ROLLBACK')
 
     def test_native_status_explicit_short_reader_bound_refuses_persistent_lock(self):
-        with sqlite3.connect(self.cli.SOURCE_MAP) as meta:
-            meta.execute('ALTER TABLE originals ADD COLUMN text_characters INTEGER NOT NULL DEFAULT 20000')
+        self.add_current_source_body_character_counts()
         writer=sqlite3.connect(self.cli.DB,isolation_level=None,timeout=2)
         self.addCleanup(writer.close)
         original=self.cli.open_native_summary_read_connection

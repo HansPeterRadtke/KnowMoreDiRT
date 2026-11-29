@@ -102,6 +102,49 @@ separately reports document percentage and actual source-text-character
 percentage. Source-map text-character counts exclude extraction headers,
 so full-source SHA-256 is used instead of comparing incompatible offsets.
 
+### Source-revision and root-cardinality coverage checks, November 29, 2026
+
+The canonical read-only native status now conservatively rejects a
+supposed full-source summary root when its recorded covered character
+range cannot even contain the source-map extracted body character
+count. The source-map body count excludes the KMD provenance header,
+so it is a **lower bound**, not an exact substitute for physically
+reading and hashing the full extracted derivative. A second valid root
+for the same source revision is ambiguous: a document with two
+current matching roots is **not** counted as complete. Historical
+or other-revision roots remain excluded as before.
+
+Ordinary status adds small diagnostics for these exclusions, without
+performing any model calls, imports, restarts or altering search ranks.
+For diagnosis of progress rather than an assertion about source truth,
+use the optional --by-folder status flag:
+
+    KMD=/data/src/github/KnowMoreDiRT
+    PY=/data/var/knowmoredirt/semantic-venv/bin/python
+    "$PY" "$KMD/scripts/raspi_hierarchical_library.py" status --by-folder
+
+This read-only view reports bounded top-level source folders by
+**remaining extracted publisher-body characters**, separate from
+the number of documents. It also shows the ten largest not-yet
+complete source originals. The output can help choose which relevant
+source families need independent future attention; it does **not**
+automatically change either worker's scheduling or certify generated
+summary factual accuracy. No original, source map, FileDB, native
+vectors, existing service or generated source text is changed by it.
+
+In a live check on November twenty-ninth, the canonical index had
+10,896 current-revision unique summary roots among 17,716 eligible
+extracted originals, or about 61.50 percent of documents and 23.42
+percent of eligible extracted text. There were zero duplicate
+current-revision roots and zero candidate roots shorter than their
+source-map extracted body count. Most still-unindexed text was in
+infrastructure, AI agents, science, business, interdisciplinary
+material, graphics and robotics. This is a **timestamped read-only
+index status**, not proof that every current recursive node graph or
+publisher original was independently hashed. Two background workers
+continue, and the private strict full-source auditor provides a
+stronger but separately bounded original/derived/native graph proof.
+
 ## Source-complete concise retry and ranking rejection evidence, November 2026
 
 [The summarization recovery and ranking audit](kmd-summary-retry-and-ranking-audit-2026-11-07.md)

@@ -68,6 +68,7 @@ from file_system_catalog.summary_search_audit import (
 )
 from file_system_catalog.summary_coverage import (
     current_completed_originals, pending_failures, revision_identity, summary_progress_metrics,
+    current_source_backlog_by_folder,
 )
 from file_system_catalog.summary_storage_policy import (
     DEFAULT_DATABASE_BUDGET_BYTES, require_storage_admission, storage_budget_snapshot,
@@ -2368,8 +2369,13 @@ def status(_args):
         }
     with closing(open_native_summary_read_connection(DB)) as conn:
         result = summary_index_status(conn)
-        valid = current_completed_originals(conn, current)
+        root_diagnostics = {}
+        valid = current_completed_originals(conn,current,diagnostics=root_diagnostics)
     result.update(summary_progress_metrics(current, valid))
+    result["native_current_root_completion_diagnostics"] = root_diagnostics
+    if getattr(_args, "by_folder", False):
+        result["optional_readonly_original_source_backlog_by_folder"] = (
+            current_source_backlog_by_folder(current,valid))
     # Retain physical rows, including any stale historic source revisions.
     result["all_historical_originals_with_summary_vectors"] = result["original_documents_with_summaries"]
     result["original_documents_with_summaries"] = len(valid)
@@ -2468,7 +2474,9 @@ def main():
     s.add_argument("--with-facets",action="store_true",
                    help="Include existing native KMD keyword/topic/keyphrase embeddings in candidate ranking")
     s.add_argument("--nodes-per-original", type=int, default=5)
-    sub.add_parser("status")
+    report = sub.add_parser("status")
+    report.add_argument("--by-folder", action="store_true",
+                        help="Opt in to bounded current original body-text coverage by top-level folder, without reindexing or changing worker priorities")
     evidence=sub.add_parser(
         "source-evidence",
         help="Read verified source pages/sections of an explicitly chosen original",
