@@ -393,3 +393,210 @@ def test_cli_rejects_duplicate_completion_sources_before_native_read(private_bat
     with pytest.raises(ValueError,match="duplicate"):
         _run_private_batch(x)
     assert not x["output"].exists()
+
+
+def _enable_valid_synthetic_quantity_source(private_batch,monkeypatch):
+    """All-real-byte synthetic derived/source-map/native file setup for unit checks."""
+    import hashlib
+    x=private_batch
+    orig=x["originals"]/SOURCE
+    original_sha=hashlib.sha256(orig.read_bytes()).hexdigest()
+    content=(
+        "[[SOURCE UNIT: PDF page 1]]\n"
+        "Router latency 9.05 ms/hop vs. 8.3 s/hop. "
+        "Efficiency improved by 2.33× for the selected model.\n"
+    )
+    derivative=x["derived"]/(SOURCE+".txt")
+    derivative.parent.mkdir(parents=True,exist_ok=True)
+    derivative.write_text(content)
+    derived_sha=hashlib.sha256(derivative.read_bytes()).hexdigest()
+    prior=journal()
+    prior["checks"][0]["publisher_original_sha256_reverified"]=original_sha
+    prior["checks"][0]["derived_original_sha256_reverified"]=derived_sha
+    x["input"].write_text(json.dumps(prior))
+    x["ledger"].write_text(json.dumps({"items":[
+        {"path":SOURCE,"status":"complete","sha256":original_sha}
+    ]}))
+    with sqlite3.connect(x["source_map"]) as db:
+        db.execute("CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,status TEXT)")
+        db.execute("INSERT INTO originals VALUES(?,?,?,?,?)",
+                   (SOURCE,original_sha,derived_sha,SOURCE+".txt","complete"))
+    with sqlite3.connect(x["native_db"]) as db:
+        db.execute("CREATE TABLE filesystem_entries(id INTEGER,entry_type TEXT,relative_path_display TEXT)")
+        db.execute("INSERT INTO filesystem_entries VALUES(1,'file',?)",(SOURCE,))
+    root="The router reports 9.05 ms/hop versus 8.3 s/hop, and 2.33× quality."
+    c=review()
+    c["original_sha256"]=original_sha
+    c["derived_sha256"]=derived_sha
+    c["root_text_retrieval_hypothesis_not_authoritative"]=root
+    c["current_native_root_summary_sha256"]=hashlib.sha256(root.encode()).hexdigest()
+    monkeypatch.setattr(batch_cli,"read_approved_revision",lambda ledger,path:original_sha)
+    monkeypatch.setattr(batch_cli,"reviewed_native_root",lambda **kwargs:deepcopy(c))
+    # Real installed native FileDB does the entire native summary rehash;
+    # this isolated stub native SQLite has only one original-ID row.
+    monkeypatch.setattr(batch_cli,"audit_current_source_tree",
+                        lambda **kwargs:deepcopy(c["verified_complete_native_source_tree"]))
+    return x
+
+
+def test_cli_unit_optin_current_source_native_and_publisher_shas_verified(private_batch,monkeypatch):
+    x=_enable_valid_synthetic_quantity_source(private_batch,monkeypatch)
+    result=batch_cli.audit_fresh_completions(
+        journal_paths=[x["input"]],output=x["output"],
+        original_root=x["originals"],derived_root=x["derived"],
+        catalog=x["catalog"],completed_ledger=x["ledger"],
+        source_map=x["source_map"],native_db=x["native_db"],
+        include_explicit_units=True,
+    )
+    assert result["explicit_unit_root_quantity_candidates"]==3
+    assert result["explicit_unit_quantities_needing_extra_source_review"]==0
+    data=json.load(open(x["output"]))
+    q=data["originals"][0]["optional_explicit_native_root_quantity_evidence"]
+    assert q["current_source_revision_and_native_ID_checked_again_after_units"]
+    assert q["only_current_native_root_explicit_quantities_scanned"]
+    assert q["quantity_claim_candidates"]==3
+    assert q["source_quantity_status_counts"]=={
+        "exact_numeric_value_unit_and_rate_in_extracted_original":3,
+    }
+    assert "Router latency" not in x["output"].read_text()
+    assert "Efficiency improved" not in x["output"].read_text()
+    assert x["output"].stat().st_mode & 0o077 == 0
+
+
+def test_cli_unit_optin_rejects_source_changed_during_quantity_review(private_batch,monkeypatch):
+    x=_enable_valid_synthetic_quantity_source(private_batch,monkeypatch)
+    real=batch_cli.scan_generated_explicit_quantities
+    def change_source_after_scan(**kwargs):
+        result=real(**kwargs)
+        derivative=x["derived"]/(SOURCE+".txt")
+        derivative.write_bytes(derivative.read_bytes()+b'\nforged source change')
+        return result
+    monkeypatch.setattr(batch_cli,"scan_generated_explicit_quantities",
+                        change_source_after_scan)
+    with pytest.raises(ValueError,match="full publisher source or derivative changed"):
+        batch_cli.audit_fresh_completions(
+            journal_paths=[x["input"]],output=x["output"],
+            original_root=x["originals"],derived_root=x["derived"],
+            catalog=x["catalog"],completed_ledger=x["ledger"],
+            source_map=x["source_map"],native_db=x["native_db"],
+            include_explicit_units=True,
+        )
+    assert not x["output"].exists()
+
+
+def test_cli_unit_optin_rejects_native_id_changed_during_unit_scan(private_batch,monkeypatch):
+    x=_enable_valid_synthetic_quantity_source(private_batch,monkeypatch)
+    real=batch_cli.scan_generated_explicit_quantities
+    def change_native_id(**kwargs):
+        result=real(**kwargs)
+        with sqlite3.connect(x["native_db"]) as db:
+            db.execute("UPDATE filesystem_entries SET id=888 WHERE relative_path_display=?",(SOURCE,))
+        return result
+    monkeypatch.setattr(batch_cli,"scan_generated_explicit_quantities",change_native_id)
+    with pytest.raises(ValueError,match="native source ID changed"):
+        batch_cli.audit_fresh_completions(
+            journal_paths=[x["input"]],output=x["output"],
+            original_root=x["originals"],derived_root=x["derived"],
+            catalog=x["catalog"],completed_ledger=x["ledger"],
+            source_map=x["source_map"],native_db=x["native_db"],
+            include_explicit_units=True,
+        )
+    assert not x["output"].exists()
+
+
+def test_cli_unit_optin_wrong_bool_type_refuses_without_file(private_batch):
+    x=private_batch
+    with pytest.raises(ValueError,match="bounded"):
+        batch_cli.audit_fresh_completions(
+            journal_paths=[x["input"]],output=x["output"],
+            original_root=x["originals"],derived_root=x["derived"],
+            catalog=x["catalog"],completed_ledger=x["ledger"],
+            source_map=x["source_map"],native_db=x["native_db"],
+            include_explicit_units=1,
+        )
+    assert not x["output"].exists()
+
+
+def test_cli_explicit_units_flags_source_parallel_GPU_hours_context_without_false_verdict(
+    private_batch, monkeypatch,
+):
+    x=_enable_valid_synthetic_quantity_source(private_batch,monkeypatch)
+    source=(
+        "[[SOURCE UNIT: PDF page 2]]\n"
+        "Training only required 20 hours on A100 GPUs.\n"
+        "[[SOURCE UNIT: PDF page 14]]\n"
+        "The fine-tuning run lasted 5 hours using four A100 GPUs, "
+        "equivalent to 20 GPU-hours.\n"
+    )
+    derived=x["derived"]/(SOURCE+".txt")
+    derived.write_text(source)
+    new_sha=__import__("hashlib").sha256(derived.read_bytes()).hexdigest()
+    with sqlite3.connect(x["source_map"]) as db:
+        db.execute("UPDATE originals SET derived_sha256=? WHERE source_path=?",
+                   (new_sha,SOURCE))
+    frozen=json.load(x["input"].open())
+    assert frozen["checks"][0]["original_path"]==SOURCE
+    frozen["checks"][0]["derived_original_sha256_reverified"]=new_sha
+    x["input"].write_text(json.dumps(frozen))
+    generated="The authors completed 20 hours of training on A100 GPUs."
+    checked=review()
+    checked["original_sha256"]=frozen["checks"][0]["publisher_original_sha256_reverified"]
+    checked["derived_sha256"]=new_sha
+    checked["root_text_retrieval_hypothesis_not_authoritative"]=generated
+    checked["current_native_root_summary_sha256"]=__import__("hashlib").sha256(
+        generated.encode()).hexdigest()
+    monkeypatch.setattr(batch_cli,"reviewed_native_root",lambda **_kwargs:deepcopy(checked))
+    result=batch_cli.audit_fresh_completions(
+        journal_paths=[x["input"]],output=x["output"],
+        original_root=x["originals"],derived_root=x["derived"],
+        catalog=x["catalog"],completed_ledger=x["ledger"],
+        source_map=x["source_map"],native_db=x["native_db"],
+        include_explicit_units=True,
+    )
+    assert result["explicit_unit_root_quantity_candidates"]==1
+    assert result["explicit_unit_quantities_needing_extra_source_review"]==1
+    assert result["possible_GPU_hour_wall_clock_ambiguity_review_candidates"]==1
+    content=json.load(x["output"].open())
+    entry=content["originals"][0]["optional_explicit_native_root_quantity_evidence"]["quantity_locators"][0]
+    assert entry["numeric_value"]=="20"
+    assert entry["source_locator_status"]=="exact_numeric_value_unit_and_rate_in_extracted_original"
+    assert entry["potential_GPU_hours_vs_elapsed_hours_review"]
+    assert entry["same_numeric_value_parallel_GPU_hour_source_anchors"][0][
+        "extracted_source_unit_not_publisher_physical_page"]=="PDF page 14"
+    assert entry["source_GPU_hour_candidate_is_not_proof_of_wrong_generated_time"]
+    assert "The fine-tuning run lasted" not in x["output"].read_text()
+    assert "completed 20 hours" not in x["output"].read_text()
+    assert x["output"].stat().st_mode & 0o077 == 0
+
+
+def test_cli_default_does_not_add_optional_explicit_units(private_batch):
+    result=_run_private_batch(private_batch)
+    assert result["explicit_unit_root_quantity_candidates"]==0
+    assert result["possible_GPU_hour_wall_clock_ambiguity_review_candidates"]==0
+    data=json.load(open(private_batch["output"]))
+    assert not data["explicit_native_root_duration_and_ratio_quantity_review_requested"]
+    assert not any(
+        "optional_explicit_native_root_quantity_evidence" in x for x in data["originals"]
+    )
+
+
+
+def test_cli_unit_review_detects_native_child_summary_changed_after_original_read(
+    private_batch,monkeypatch,
+):
+    x=_enable_valid_synthetic_quantity_source(private_batch,monkeypatch)
+    original=batch_cli.audit_current_source_tree
+    def changed_root_after_unit_scan(**kwargs):
+        result=original(**kwargs)
+        result["current_native_summary_nodes_fully_verified"]=2
+        return result
+    monkeypatch.setattr(batch_cli,"audit_current_source_tree",changed_root_after_unit_scan)
+    with pytest.raises(ValueError,match="native source summary graph changed after"):
+        batch_cli.audit_fresh_completions(
+            journal_paths=[x["input"]],output=x["output"],
+            original_root=x["originals"],derived_root=x["derived"],
+            catalog=x["catalog"],completed_ledger=x["ledger"],
+            source_map=x["source_map"],native_db=x["native_db"],
+            include_explicit_units=True,
+        )
+    assert not x["output"].exists()

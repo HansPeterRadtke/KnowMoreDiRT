@@ -26,7 +26,11 @@ from file_system_catalog.completion_claim_batch import (
     SUMMARY_SCHEMA, MAX_ORIGINALS, MAX_NODES,
     freeze_incremental_completion_receipts, summarize_current_native_claim_review,
 )
-from file_system_catalog.source_review_audit import safe_file
+from file_system_catalog.source_review_audit import safe_file,sha_file
+from file_system_catalog.source_quantity_evidence import scan_generated_explicit_quantities
+from file_system_catalog.recent_source_tree_audit import (
+    MAX_DERIVED_BYTES,MAX_SOURCE_BYTES,audit_current_source_tree,
+)
 from raspi_summary_claim_evidence import reviewed_native_root, read_approved_revision
 
 AUDIT_ROOT = Path("/data/var/knowmoredirt/knowledge-library/search-audit")
@@ -81,16 +85,106 @@ def _load_current_approved(catalog: Path, ledger: Path) -> tuple[dict,str,str]:
     return approved,hashlib.sha256(c).hexdigest(),hashlib.sha256(l).hexdigest()
 
 
+def _source_pinned_explicit_root_quantities(
+    *, frozen, checked: dict, original_root: Path, derived_root: Path,
+    source_map: Path, native_db: Path,
+) -> dict:
+    """Optional time/ratio check after complete native-tree attestation.
+
+    This is a second independent current-source SHA and native-ID check,
+    not a shared atomic revision lease across the two SQLite stores.
+    Only a root-generated summary (not all native child text) is checked
+    for explicit quantities. The upstream reviewer separately covers
+    percentage claims on all native child/root summary nodes.
+    """
+    summary=checked.get("root_text_retrieval_hypothesis_not_authoritative")
+    if (not isinstance(summary,str)
+            or hashlib.sha256(summary.encode("utf8")).hexdigest()
+                != checked.get("current_native_root_summary_sha256")):
+        raise ValueError("current generated root summary differs from exact native reviewed SHA")
+    query="SELECT source_sha256,derived_sha256,derived_path,status " + (
+          "FROM originals WHERE source_path=?")
+    native_query="SELECT id FROM filesystem_entries WHERE entry_type='file' AND relative_path_display=?"
+    with closing(sqlite3.connect(
+        source_map.resolve().as_uri()+"?mode=ro",uri=True,timeout=20
+    )) as sm, closing(sqlite3.connect(
+        native_db.resolve().as_uri()+"?mode=ro",uri=True,timeout=120
+    )) as native:
+        sm.execute("PRAGMA query_only=ON");native.execute("PRAGMA query_only=ON")
+        rows=sm.execute(query,(frozen.original_path,)).fetchall()
+        identities=native.execute(native_query,(frozen.original_path,)).fetchall()
+        if (len(rows)!=1 or len(identities)!=1 or
+                type(identities[0][0]) is not int or identities[0][0]<=0
+                or rows[0][0]!=frozen.original_sha256
+                or rows[0][1]!=frozen.derived_sha256
+                or rows[0][3]!="complete"
+                or rows[0][2]!=frozen.original_path+".txt"):
+            raise ValueError("current original PDF/source-map/native identity moved before quantity inspection")
+        revision=rows[0]
+        native_id=identities[0][0]
+    original=safe_file(original_root,frozen.original_path)
+    derivative=safe_file(derived_root,revision[2])
+    if derivative.stat().st_size>MAX_DERIVED_BYTES:
+        raise ValueError("extracted original too large for bounded unit review")
+    blob=derivative.read_bytes()
+    if hashlib.sha256(blob).hexdigest()!=frozen.derived_sha256:
+        raise ValueError("source derivative revision changed before quantity evidence")
+    evidence=scan_generated_explicit_quantities(
+        summary=summary,derived_original=blob.decode("utf8","strict")
+    )
+    if (evidence["generated_summary_sha256"]!=checked["current_native_root_summary_sha256"]
+            or evidence["derived_original_sha256"]!=frozen.derived_sha256):
+        raise ValueError("quantity evidence does not match reviewed current root and source")
+    # A fresh pair catches commits after the slower source-body check.
+    # Revalidate the ENTIRE current source-linked native tree, including
+    # child summary vectors and root representation, not merely the
+    # original file ID. The previous per-document review ended before
+    # this optional explicit-unit scan.
+    with closing(sqlite3.connect(
+        source_map.resolve().as_uri()+"?mode=ro",uri=True,timeout=20
+    )) as sm, closing(sqlite3.connect(
+        native_db.resolve().as_uri()+"?mode=ro",uri=True,timeout=120
+    )) as native:
+        sm.execute("PRAGMA query_only=ON");native.execute("PRAGMA query_only=ON")
+        if sm.execute(query,(frozen.original_path,)).fetchall()!=[revision]:
+            raise ValueError("source-map revision changed during explicit quantity review")
+        if native.execute(native_query,(frozen.original_path,)).fetchall()!=[(native_id,)]:
+            raise ValueError("native source ID changed during explicit quantity review")
+        final_graph = audit_current_source_tree(
+            original_path=frozen.original_path, source_map=sm,
+            native_db=native, original_root=original_root,
+            derivative_root=derived_root,
+            completed_receipts={frozen.original_path:frozen.original_sha256},
+            max_original_bytes=MAX_SOURCE_BYTES,
+            max_derived_bytes=MAX_DERIVED_BYTES,
+        )
+        if final_graph!=checked["verified_complete_native_source_tree"]:
+            raise ValueError("native source summary graph changed after optional quantity review")
+    if (sha_file(original)!=frozen.original_sha256
+            or sha_file(derivative)!=frozen.derived_sha256):
+        raise ValueError("full publisher source or derivative changed after quantity review")
+    return {
+        **evidence,
+        "actual_publisher_original_sha256_rehashed_after_quantity_review":frozen.original_sha256,
+        "unique_current_native_original_id_rechecked":native_id,
+        "current_source_revision_and_native_ID_checked_again_after_units":True,
+        "only_current_native_root_explicit_quantities_scanned":True,
+        "not_all_native_child_quantity_coverage":True,
+    }
+
+
 def audit_fresh_completions(
     *, journal_paths: list[Path], output: Path,
     original_root: Path=CORPUS, derived_root: Path=DERIVED,
     source_map: Path=SOURCE_MAP, native_db: Path=NATIVE,
     completed_ledger: Path=LEDGER, catalog: Path=CATALOG,
     max_native_nodes: int=MAX_NODES, max_originals: int=MAX_ORIGINALS,
+    include_explicit_units: bool=False,
 ) -> dict:
     if (not isinstance(journal_paths,list) or not 1<=len(journal_paths)<=4
             or type(max_native_nodes) is not int or not 1<=max_native_nodes<=MAX_NODES
-            or type(max_originals) is not int or not 1<=max_originals<=MAX_ORIGINALS):
+            or type(max_originals) is not int or not 1<=max_originals<=MAX_ORIGINALS
+            or type(include_explicit_units) is not bool):
         raise ValueError("bounded explicit source journal cohort and node limit required")
     _private_file(output,must_exist=False)
     for path in (source_map,native_db,completed_ledger,catalog):
@@ -134,7 +228,16 @@ def audit_fresh_completions(
                 all_nodes=True,maximum_reviewed_nodes=max_native_nodes,
                 context_chars=1200,
             )
-        reports.append(summarize_current_native_claim_review(row,checked))
+        report=summarize_current_native_claim_review(row,checked)
+        if include_explicit_units:
+            report["optional_explicit_native_root_quantity_evidence"] = (
+                _source_pinned_explicit_root_quantities(
+                    frozen=row, checked=checked, original_root=original_root,
+                    derived_root=derived_root, source_map=source_map,
+                    native_db=native_db,
+                )
+            )
+        reports.append(report)
         # No re-reading original text after a failed earlier review:
         # this fresh helper and its complete structural gates are the
         # only source of a successful claim candidate.
@@ -160,6 +263,21 @@ def audit_fresh_completions(
         "current_native_source_graph_completed_before_and_after_all_numeric_checks":True,
         "one_original_at_a_time_reads_do_not_pin_cross_database_atomic_generation":True,
         "originals":reports,
+        "explicit_native_root_duration_and_ratio_quantity_review_requested":include_explicit_units,
+        "explicit_native_root_duration_and_ratio_quantity_candidates":sum(
+            x.get("optional_explicit_native_root_quantity_evidence",{}).get(
+                "quantity_claim_candidates",0) for x in reports
+        ),
+        "explicit_native_root_quantity_missing_or_rate_changed_candidates":sum(
+            x.get("optional_explicit_native_root_quantity_evidence",{}).get(
+                "quantity_candidates_needing_unit_or_parallel_time_context_review",0
+            ) for x in reports
+        ),
+        "possible_GPU_hour_vs_elapsed_time_review_candidates":sum(
+            x.get("optional_explicit_native_root_quantity_evidence",{}).get(
+                "possible_parallel_GPU_hour_context_review_candidates",0
+            ) for x in reports
+        ),
         "total_quantitative_and_qualifier_review_candidates":sum(
             x["new_source_claim_candidate_count"] for x in reports
         ),
@@ -186,6 +304,11 @@ def audit_fresh_completions(
         "current_original_native_summary_nodes":sum(x["native_node_count_source_sha_graph_reverified"] for x in reports),
         "numeric_and_condition_review_candidates":result["total_quantitative_and_qualifier_review_candidates"],
         "review_priority_candidates":result["total_unattributed_or_unlocated_review_candidates"],
+        "explicit_unit_root_quantity_candidates":result["explicit_native_root_duration_and_ratio_quantity_candidates"],
+        "explicit_unit_quantities_needing_extra_source_review":
+            result["explicit_native_root_quantity_missing_or_rate_changed_candidates"],
+        "possible_GPU_hour_wall_clock_ambiguity_review_candidates":
+            result["possible_GPU_hour_vs_elapsed_time_review_candidates"],
         "original_source_pdf_and_native_revision_checked":True,
         "no_automatic_factual_truth_verdict":True,
         "file":str(output),"sha256":hashlib.sha256(blob).hexdigest(),
@@ -199,6 +322,8 @@ def main() -> None:
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--maximum-reviewed-nodes",type=int,default=MAX_NODES)
     parser.add_argument("--maximum-originals",type=int,default=MAX_ORIGINALS)
+    parser.add_argument("--include-explicit-units",action="store_true",
+                        help="Opt in to root-summary duration/multiplier literal source checks. No truth verdict or child-node unit audit.")
     parser.add_argument("--original-root",type=Path,default=CORPUS)
     parser.add_argument("--derived-root",type=Path,default=DERIVED)
     parser.add_argument("--source-map",type=Path,default=SOURCE_MAP)
@@ -212,6 +337,7 @@ def main() -> None:
         source_map=args.source_map,native_db=args.native_db,
         completed_ledger=args.completed_ledger,catalog=args.catalog,
         max_native_nodes=args.maximum_reviewed_nodes,max_originals=args.maximum_originals,
+        include_explicit_units=args.include_explicit_units,
     )
     print(json.dumps(data,ensure_ascii=False))
 

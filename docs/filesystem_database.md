@@ -6106,3 +6106,57 @@ forecasts, bare numbers with no unit, unsafe private output paths,
 concurrent acquisition changes, and exclusive-create output behavior.
 All source text, private reports and original publisher figures remain
 off Git; original folder and grep searching remain available.
+
+### Optional exact duration, rate and GPU-hour context review
+
+The read-only new-completion claim batch has a further **explicitly opt-in**
+`--include-explicit-units` flag. It rechecks **only the complete current
+native root summary** (not every child) for printed duration or multiplier
+quantities, such as 9.05 ms/hop, 8.3 s/hop and 2.33×. After the source
+graph passes the existing entire-original native checks, the unit reviewer
+independently rereads the current source-map/native original ID, the exact
+root summary SHA and the *entire* current source derivative. It checks
+number, unit and rate within the **same original extracted source unit**,
+then rechecks publisher-original/derived full SHA, source-map/native
+identity and the **entire current native summary tree, including its root
+and child vectors**, again before writing any result. An intervening
+child or root change fails closed even when the original PDF filename and
+native original ID remain unchanged. The status of a matching unit literal is
+not evidence that the authors actually measured the claimed result or
+that it belongs to the correct model, metric, hardware or comparison.
+
+The source-derived unit matcher deliberately does not pretend to infer
+unit equivalence, figure-only values, physical PDF page identity or
+semantic attribution. An unlocated numeral is labeled **review needed**,
+not an error. A model summary stating an elapsed hour quantity that also
+appears in its full original with the *same number in GPU-hours* is
+additionally flagged as **possible elapsed wall-clock versus aggregate
+accelerator resource ambiguity**, even if the summary's shorter literal
+"hours" appears elsewhere in the source. This source flag does **not**
+automatically assert that the summary or the original is false.
+
+A real private November twenty-ninth audit across six approved current
+original PDFs found eleven generated percentage candidates and four
+additional explicit time/ratio root candidates, all with source literal
+locations. The 2026 3DPoV original provided a consequential context
+example: its overview refers to twenty hours of A100 training, while
+independent physical original PDF page fourteen gives roughly **five
+elapsed hours on four A100 GPUs, equal to about twenty GPU-hours**.
+The root summary's phrase "twenty hours training" therefore needs a
+review qualifier if interpreted as wall-clock duration. A separate
+direct physical publisher PDF extraction independently rehashed that
+original's exact bytes, read the original page fourteen word boxes and
+confirmed both the five-hour and twenty-GPU-hour contexts. The reviewer
+emits a compact source-locator/claim-hash flag instead of modifying a
+native summary or fabricating a publisher quotation.
+
+New synthetic unit tests include decimal and unit/rate mismatches,
+different source units, missing source text, duplicate extracted page
+markers, exact millisecond-per-hop matching, multi-accelerator hour
+context, explicitly stated GPU-hours, unsafe input and output limits,
+a derivative mutated during unit review, a native original ID changed
+during unit review and default opt-out compatibility. The six-document
+real result is held separately in protected source-audit receipts. The
+tool remains optional; all other numerical measurements and unknown
+units retain their earlier evaluation status. Source inspection and
+scientific/figure interpretation are still required.
