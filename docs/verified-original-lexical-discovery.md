@@ -493,7 +493,13 @@ experiments. The opt-in bibliography safeguard now additionally recognizes
 optional lowercase suffix, period, then an uppercase title lead, from
 **at least two distinct years**, combined with **at least three**
 publication-venue format cues (for example ICLR, CoRR, Proc., IEEE,
-or arXiv). It still requires the independent original-PDF SHA, current
+or arXiv). **At least three distinct capitalized surname-like leads**
+must immediately precede the years; isolated sentences such as
+"In 2025. Results..." do not qualify even if a results paragraph
+also names ICLR, CoRR and IEEE. This extra author-context requirement
+was added after an adversarial technical paragraph reproduced a
+false bibliography classification in the earlier version.
+It still requires the independent original-PDF SHA, current
 source-map/native revision checks and physical publisher-page verification.
 
 In the approved 2026 ACL paper *RAG-on-a-Diet: A Reinforcement Learning-Based

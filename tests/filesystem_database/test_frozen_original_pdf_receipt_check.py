@@ -464,10 +464,10 @@ def test_pre_author_year_navigation_annotation_legacy_receipt_can_revalidate(app
         "B. Writer. 2024. Overlap speech recognition, IEEE Journal."
     ).replace(
         "[13] C. Author, \"Overlap speech recognition,\" arXiv preprint, 2024.",
-        "C. Author. 2025. Overlap speech recognition, arXiv preprint."
+        "C. Scientist. 2025. Overlap speech recognition, arXiv preprint."
     ).replace(
         "[14] D. Writer, \"Overlap speech recognition,\" in Proc. Workshop, 2023.",
-        "D. Writer. 2016. Overlap speech recognition in Proc. Workshop."
+        "D. Engineer. 2016. Overlap speech recognition in Proc. Workshop."
     )
     # A historical receipt cannot simply be rebound to different source
     # bytes. Instead generate a valid original reader result for that new

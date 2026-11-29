@@ -386,3 +386,31 @@ def test_numbered_bibliography_and_pdf_contents_behavior_still_unchanged():
     assert classify_pdf_source_excerpt(BIBLIOGRAPHY,{"status":"verified"})["classification"]=="probable_bibliography"
     assert classify_pdf_source_excerpt(TOC,{"status":"verified"})["classification"]=="probable_table_of_contents"
     assert classify_pdf_source_excerpt(BODY,{"status":"verified"})["classification"]=="unclassified_original_text"
+
+
+def test_author_year_results_discussion_with_venues_not_a_bibliography():
+    # Regression: years followed by sentence-start capital letters are not
+    # author/year citations without a preceding person-name-like lead.
+    body=(
+        "In 2017. Results improved with the initial method. The earlier IEEE "
+        "conference work appeared in 2018. Results were mixed across the lab. "
+        "In 2023. Models got better and ICLR was mentioned as background. "
+        "In 2025. Results improved with more data and CoRR served as a source. "
+        "In 2026. Our experiments tested the new model, with actual F1 values, "
+        "latency measures, ablation tables and a separate discussion."
+    )
+    role=classify_pdf_source_excerpt(body,{"status":"verified","page":8})
+    assert role["classification"]=="unclassified_original_text"
+    assert role["unclassified_excerpt_proves_factual_claim"] is False
+
+
+def test_repeated_year_format_with_same_publisher_venue_not_author_evidence():
+    body=(
+        "In 2023. We examined IEEE benchmarks. "
+        "In 2025. We compared CoRR methods. "
+        "In 2026. We computed results at ICLR. "
+        "In 2017. A separate baseline had similar results."
+    )
+    assert classify_pdf_source_excerpt(
+        body,{"status":"verified"}
+    )["classification"]=="unclassified_original_text"
