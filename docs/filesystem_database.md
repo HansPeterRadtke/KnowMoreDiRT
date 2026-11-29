@@ -316,6 +316,72 @@ benchmark, guarantee of relative method superiority, or actual model
 deployment. Existing private search receipts provide individual
 original PDF page digests without publishing protected source text.
 
+### Find two approved books by title, then verify their real source pages
+
+For someone who knows the reference title and its archived subject
+folder but not the exact filenames, the separate opt-in
+raspi_titled_original_pdf_comparison.py operator runs two independent
+steps. It first uses the *existing* approved title/filename catalog
+in exactly one literal specified source directory. Its metadata
+rank is only document navigation, **not author-prose evidence**.
+It requires exactly two or three SHA-, acquisition- and native-
+identity-verified, completed PDF originals with recorded rights.
+Then the existing selected-originals comparison retrieves actual
+source passages, independently checks original publisher PDF pages,
+and SHA-verifies **all** selected books again after every source
+has been processed.
+
+    KMD=/data/src/github/KnowMoreDiRT
+    PY=/data/var/knowmoredirt/semantic-venv/bin/python
+    "$PY" "$KMD/scripts/raspi_titled_original_pdf_comparison.py" \
+      --source-directory graphics/raytracing/ \
+      --title-query 'Ray Tracing Gems' --documents 2 \
+      --source-query 'multiple importance sampling balance heuristic ray tracing' \
+      --max-original-mib 384 --top-per-original 2 \
+      --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-titled-book-pages.json
+
+The folder is **required**, must end in a literal slash and may
+not contain traversal, absolute paths or wildcard assumptions.
+The title stage cannot substitute a visual-only source, guessed
+unacquired PDF, missing rights or fewer than the required number
+of fully verified selected originals; the complete request fails
+instead. A title with no matches or an escaped folder produces
+**no** private report and no fabricated original citation. Before
+hashing any selected large publisher PDF, an independent metadata-only
+title preselection checks each candidate's original byte budget AND
+the combined source-file budget. The actual SHA-verified title search
+must subsequently return those **same ranked original paths**, not
+skip a stale title and silently substitute an unrelated third book.
+Malformed metadata, queries, sizes or title-rank drift fail closed.
+All underlying per-PDF and combined file-byte, extracted-text and result
+limits remain intact. The title query and content query have distinct
+SHA fingerprints, and the actual content reports preserve each
+book's own ranking and independent page proof, with no merged
+cross-book confidence.
+
+In the current real test the first-stage title match selected
+*Ray Tracing Gems II* and *Ray Tracing Gems I* in metadata order.
+The second-stage source question physically verified volume two
+publisher PDF pages **373 and 376** and volume one pages **575
+and 576**, with source-map, acquired catalog, original and derived
+SHA and native FileDB IDs **7605 and 7604** rechecked after the
+joint search. No new downloads, OCR, model calls or native writes
+were necessary. This is an **opt-in, title-assisted original
+source inspection**, not full-library semantic search, an external
+title recommendation, factual-answer certainty or a shared atomic
+generation across the two active SQLite databases.
+
+A separate current topic check starting with the approved
+audio-video/speech-research-2026 folder and the title hint
+“speaker diarization” selected two existing, acquired papers
+without being given their filenames: *ASR-Synchronized Speaker-Role
+Diarization* and *Delayed-Commitment Online Speaker Tracking*.
+Its content query verified physical PDF pages **1 and 4** of the
+first paper and pages **1 and 5** of the second. Original/derived
+SHA, acquisition and native IDs **5291 and 5298** passed the
+independent final checks; no speaker recognition or diarization
+performance was reproduced on the owner's actual audio.
+
 ## Source-complete concise retry and ranking rejection evidence, November 2026
 
 [The summarization recovery and ranking audit](kmd-summary-retry-and-ranking-audit-2026-11-07.md)
