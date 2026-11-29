@@ -401,6 +401,86 @@ class SourceClaimEvidenceCandidatesTest(unittest.TestCase):
         self.assertFalse(c["source_percent_word_unit_present_at_matched_value"])
         self.assertTrue(all("page 3" in v["source_unit_label"] for v in c["source_evidence"]))
 
+    def test_publisher_percentage_points_differ_from_generated_percent_rate(self):
+        original=(
+            "[[SOURCE UNIT: PDF page 14]]\n"
+            "Table 4: Default 112/140 clean versus 57/140 misleading, 39.3 pp gap.\n"
+            "[[SOURCE UNIT: PDF page 15]]\n"
+            "The clean-misleading gap changes from 39.3 to 40.0 percentage points.\n"
+        )
+        report=scan_summary_claims(
+            summary="The agent shows 39.3% clean-success retention.",
+            source=original,
+        )
+        self.assertEqual(1,report["review_candidates"])
+        claim=report["claims"][0]
+        self.assertEqual("percentage_point_unit_not_percent_rate_review",
+                         claim["evidence_status"])
+        self.assertEqual("percentage_point_unit",claim["source_numeric_text_match_kind"])
+        self.assertTrue(claim["source_percentage_point_unit_present_at_matched_value"])
+        self.assertFalse(claim["source_percent_symbol_present_at_matched_value"])
+        self.assertFalse(claim["source_percent_word_unit_present_at_matched_value"])
+        self.assertFalse(claim["matching_bare_number_is_not_percentage_unit_proof"])
+        self.assertEqual("NONE",claim["automatic_truth_verdict"])
+        # Page fifteen describes the change from 39.3 to 40.0 points,
+        # but only the first value on page fourteen is immediately
+        # followed by an explicit pp unit. Do not invent a second direct
+        # number-unit anchor from the surrounding page fifteen sentence.
+        self.assertEqual(
+            ["PDF page 14"],
+            [e["source_unit_label"] for e in claim["source_evidence"]],
+        )
+        for e in claim["source_evidence"]:
+            self.assertEqual(original[e["start_char"]:e["end_char"]],
+                             e["source_excerpt"])
+            self.assertEqual(hashlib.sha256(e["source_excerpt"].encode()).hexdigest(),
+                             e["excerpt_sha256"])
+
+    def test_percentage_point_mappings_accept_equivalent_numeric_spellings(self):
+        for literal in ("39.3 pp","39.30 pp","39,3 percentage points",
+                        "39.3 percentage point","39.3\npercentage points"):
+            with self.subTest(literal=literal):
+                report=scan_summary_claims(
+                    summary="A metric is 39.3%.",
+                    source="[[SOURCE UNIT: PDF page 1]]\n"+literal,
+                )
+                claim=report["claims"][0]
+                self.assertEqual("percentage_point_unit",claim["source_numeric_text_match_kind"])
+                self.assertEqual("percentage_point_unit_not_percent_rate_review",claim["evidence_status"])
+                self.assertTrue(claim["source_percentage_point_unit_present_at_matched_value"])
+
+    def test_percentage_point_unit_boundaries_and_span_fence_prevent_false_match(self):
+        for misleading in ("139.3 pp","39.30 ppp","39.3000 pp",
+                           "39.3 percentage pointlessness", "39.3 percentile"):
+            with self.subTest(misleading=misleading):
+                claim=scan_summary_claims(
+                    summary="The retention is 39.3%.",
+                    source="[[SOURCE UNIT: PDF page 1]]\n"+misleading,
+                )["claims"][0]
+                self.assertNotEqual("percentage_point_unit",claim["source_numeric_text_match_kind"])
+                self.assertFalse(claim["source_percentage_point_unit_present_at_matched_value"])
+        preceding="[[SOURCE UNIT: PDF page 1]]\n39.3 percentage points\n"
+        selected="[[SOURCE UNIT: PDF page 2]]\n39.3 sample observations\n"
+        candidate=scan_summary_claims(
+            summary="The retention is 39.3%.",source=preceding+selected,
+            source_start_char=len(preceding),source_end_char=len(preceding+selected),
+        )["claims"][0]
+        self.assertEqual("bare_number_no_unit",candidate["source_numeric_text_match_kind"])
+        self.assertFalse(candidate["source_percentage_point_unit_present_at_matched_value"])
+
+    def test_explicit_percentage_rate_takes_precedence_over_percentage_point_locator(self):
+        source=(
+            "[[SOURCE UNIT: PDF page 1]]\n"
+            "39.3 pp is one gap. 39.3 percent is an unrelated rate.\n"
+        )
+        c=scan_summary_claims(
+            summary="The measured rate is 39.3%.",source=source,
+        )["claims"][0]
+        self.assertEqual("spelled_percent_unit",c["source_numeric_text_match_kind"])
+        self.assertFalse(c["source_percentage_point_unit_present_at_matched_value"])
+        self.assertTrue(c["source_percent_word_unit_present_at_matched_value"])
+        self.assertEqual("NONE",c["automatic_truth_verdict"])
+
     def test_numeric_table_cell_without_percent_unit_is_only_review_candidate(self):
         source=(
             "[[SOURCE UNIT: PDF page 9]]\n"

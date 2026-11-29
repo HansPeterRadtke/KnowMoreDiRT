@@ -68,6 +68,33 @@ it does **not** prove the same subject, sample, metric, denominator, or
 experiment was described. The `source_percent_symbol_present_at_matched_value`
 field remains false for spelled units, because the publisher printed a word.
 
+A **percentage_point_unit** match explicitly distinguishes
+a publisher's `39.3 pp` or `39.3 percentage points` from a generated
+`39.3%` rate. It has a separate
+`percentage_point_unit_not_percent_rate_review` status and high-priority
+`original_percentage_points_vs_percent_metric_review` cue.
+The bounded numeric locator accepts equivalent decimal spellings, requires a
+complete unit token within the same original summary-node source interval,
+and will not infer units from a later paragraph or unrelated page. An actual
+percent sign or spelled-out percent rate takes precedence if also found in
+that node, but a coincident percentage elsewhere still does not prove that
+the generated metric has correct attribution. This is **not** an automatic
+error verdict, summary suppression, or a conversion from percentage
+points to retention rates.
+
+The direct approved publisher example is *When Charts Deceive Web Agents*.
+Its physical PDF page fourteen, Table 4, prints an absolute difference
+in clean versus misleading-chart success of 39.3 percentage points for
+Default and 40.0 percentage points for Playbook, with numerators of
+112/140 versus 57/140 and 116/140 versus 60/140, respectively. On
+physical page fifteen the authors discuss this gap and state that the
+paired comparison found no statistically reliable change. A current
+generated source-summary node incorrectly calls these figures clean-success
+**retention percentages**. The read-only review flags the unit for separate
+metric and denominator validation without rewriting or deleting the
+original machine summary. Keep its current private source-review evidence
+and publisher physical-page proof in the KMD search-audit historical index.
+
 A **bare_number_no_unit** match remains only a number without a percent
 sign *or* spelled percentage unit, sometimes because a PDF table prints
 its unit in the column heading. Such numbers still require extra

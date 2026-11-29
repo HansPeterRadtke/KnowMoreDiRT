@@ -185,6 +185,22 @@ def test_number_absent_from_extracted_source_is_figure_review_not_a_false_factua
     assert result["factual_accuracy_not_automatically_determined"]
 
 
+def test_explicit_percentage_point_unit_is_high_priority_source_metric_review():
+    original=frozen()
+    reviewed=review([
+        claim("percentage_point_unit_not_percent_rate_review",numeric="39.3%")
+    ])
+    report=summarize_current_native_claim_review(original,reviewed)
+    assert report["unattributed_or_unlocated_numeric_review_candidates"]==1
+    assert report["candidate_status_counts"]=={
+        "percentage_point_unit_not_percent_rate_review":1
+    }
+    assert report["claim_locators"][0]["review_priority_label"]==(
+        "original_percentage_points_vs_percent_metric_review"
+    )
+    assert report["factual_accuracy_not_automatically_determined"]
+
+
 def test_bare_number_without_unit_requires_table_and_attribution_review():
     result=summarize_current_native_claim_review(
       frozen(),review([claim("number_without_percent_symbol_check_original_table_or_figure_unit")])

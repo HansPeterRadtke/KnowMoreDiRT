@@ -26,6 +26,8 @@ REVIEW_RISK = {
         "publisher_figure_or_missing_extracted_text_review",
     "number_without_percent_symbol_check_original_table_or_figure_unit":
         "original_table_unit_and_subject_review",
+    "percentage_point_unit_not_percent_rate_review":
+        "original_percentage_points_vs_percent_metric_review",
     "conditional_language_in_candidate_source_passage":
         "original_qualifier_or_forecast_review",
     "different_numeric_format_same_percent_value_verify_context":
@@ -213,6 +215,7 @@ def summarize_current_native_claim_review(
             if label in (
               "not_found_in_extracted_text_check_original_figures",
               "number_without_percent_symbol_check_original_table_or_figure_unit",
+              "percentage_point_unit_not_percent_rate_review",
               "conditional_language_in_candidate_source_passage"
             )
         ),
