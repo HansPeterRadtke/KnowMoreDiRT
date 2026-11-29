@@ -167,14 +167,60 @@ the actual corresponding physical publisher PDF page separately.
       --query 'VkCmdPipelineBarrier2 VkDependencyInfo srcStageMask dstStageMask synchronization' \
       --top 3 --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-Vulkan-source-proof.json
 
-The one-source limits are 64 MiB of original PDF, 24 MiB of extracted
-derivative bytes, twenty million decoded characters, thirty thousand
-ephemeral passages, five source excerpts and a bounded 20-second physical
-page verification. Files beyond these limits **fail explicitly**, not
-quietly sampled. The scope is an exact approved relative original path,
-not a guessed publisher version. This operator never starts model inference,
-modifies the original or native FileDB, downloads documents, writes a
-persistent alternative index or changes existing search rankings.
+The ordinary one-source limits remain **64 MiB** of original PDF,
+24 MiB of extracted derivative bytes, twenty million decoded characters,
+thirty thousand ephemeral passages, five source excerpts and a bounded
+twenty-second physical page verification. For a specifically selected
+larger original, the distinct **explicit opt-in --max-original-mib 384**
+allows one through **384 MiB** of *publisher original* byte-stream SHA
+checks. It does not raise the extracted-text RAM budget or PDF-page
+verifier's memory/time limits. The original is hashed from an on-disk
+stream, **never copied wholesale into the temporary FTS**. A non-integer,
+Boolean, zero, negative or above-384-MiB setting fails before reading
+any original. Omission still enforces the default sixty-four-MiB limit.
+
+    "$PY" "$KMD/scripts/raspi_large_original_pdf_source_search.py" \
+      --original-path graphics/raytracing/ray-tracing-gems-ii.pdf \
+      --query 'Multiple importance sampling balance heuristic path tracing techniques' \
+      --max-original-mib 384 --top 3 \
+      --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-ray-tracing-gems-proof.json
+
+In a current, independently read-back test, the **274,957,311-byte**
+original *Ray Tracing Gems II* was rejected under the default cap.
+With explicit 384-MiB original permission, its **1.69-MiB**
+current extracted source was fully searched (870 source units), and
+three selected excerpts were physically reproduced on actual
+publisher PDF pages **373, 376 and 805**. A separate source query about
+blue-noise sampling recovered three more individually verified original
+physical pages, **419, 429 and 430**. Both searches independently
+rehashed the complete on-disk publisher original, verified the acquired
+ledger, current extracted derivative source SHA and unique native
+FileDB ID, and returned without adding any persistent index. The
+existing two indexing workers still have **no completed summary root**
+for this same book, so this is new immediate original-source access
+before native embedding completion, **not** generated answer truth.
+
+A read-only source-map inventory at this checkpoint found 112
+already-acquired text-extracted PDF originals too large for the
+default publisher-original limit. **All 112 meet the explicit
+384-MiB-original and unchanged smaller extracted-text size caps**;
+this is metadata capacity eligibility only, *not* a claim that every
+one of the 112 original sources was independently page-verified.
+The largest was a **362,976,598-byte**, open-access proceedings
+volume titled *Foundations of Software Science and Computation
+Structures*. Previously excluded by the 320-MiB experimental bound,
+it was explicitly queried at 384 MiB and returned three current
+source excerpts physically verified on its publisher PDF pages
+**301, 302 and 319** concerning model checking. Its original and
+derivative full SHA and native original ID were checked again after
+the query; the book has zero current native recursive summary roots.
+One file at a time must still be explicitly selected with its
+appropriate source-file cap. Larger, missing or changed source files
+continue to fail rather than being silently sampled. The selection
+is always one exact approved relative original, not a guessed
+edition. This operator never starts model inference, changes
+originals or native FileDB, downloads documents, writes a persistent
+alternative index or changes existing search rankings.
 
 The actual 28.4 MB Khronos Vulkan specification has 16.6 million decoded
 source characters but currently **zero** completed recursive summaries.

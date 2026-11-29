@@ -25,6 +25,10 @@ from .source_review_audit import safe_file, sha_file
 from .approved_original_catalog_discovery import verify_original_identity
 
 MAX_ORIGINAL_BYTES = 64 * 1024 * 1024
+# Opt-in original-file SHA hashing only: the PDF is STREAMED, not placed
+# into the temporary full-text index. Large extracted text stays under the
+# unchanged, much smaller 24-MiB RAM input bound.
+MAX_EXTENDED_ORIGINAL_MIB = 384
 MAX_DERIVATIVE_BYTES = 24 * 1024 * 1024
 MAX_DERIVED_CHARACTERS = 20_000_000
 MAX_SOURCE_PASSAGES = 30_000
@@ -37,6 +41,7 @@ def _approved_exact_source(
     original_path: str,
     catalog: Path,
     acquired_ledger: Path,
+    max_original_bytes: int | None = None,
 ) -> tuple[AcquiredOriginal, str, str]:
     if (not isinstance(original_path, str) or not 3 <= len(original_path) <= 1600
             or not original_path.endswith('.pdf')
@@ -57,7 +62,12 @@ def _approved_exact_source(
     item=candidates[0]
     if item.catalog.get('kind')!='pdf' or not isinstance(item.catalog.get('rights_note'),str):
         raise ValueError('selected source not an approved publisher PDF with rights provenance')
-    if item.size > MAX_ORIGINAL_BYTES:
+    original_limit=(MAX_ORIGINAL_BYTES if max_original_bytes is None
+                    else max_original_bytes)
+    if (type(original_limit) is not int or not 1<=original_limit
+            <=MAX_EXTENDED_ORIGINAL_MIB*1024*1024):
+        raise ValueError('original publisher SHA byte limit must be explicitly bounded')
+    if item.size > original_limit:
         raise ValueError('original publisher PDF exceeds bounded full-source scan')
     return item,catalog_sha,ledger_sha
 
@@ -75,6 +85,7 @@ def search_large_original_source(
     top: int = 3,
     snippet_characters: int = 900,
     page_verifier: Callable | None = None,
+    max_original_mib: int | None = None,
 ) -> dict:
     if (type(top) is not int or not 1<=top<=5
             or type(snippet_characters) is not int or not 160<=snippet_characters<=2000
@@ -82,8 +93,16 @@ def search_large_original_source(
             or any(ord(char)<32 for char in query)
             or not query_terms(query,max_terms=MAX_TERMS)):
         raise ValueError('invalid bounded original source search request')
+    if (max_original_mib is not None
+            and (type(max_original_mib) is not int
+                 or not 1<=max_original_mib<=MAX_EXTENDED_ORIGINAL_MIB)):
+        raise ValueError('invalid bounded original publisher PDF MiB opt-in')
+    max_source_bytes=(MAX_ORIGINAL_BYTES if max_original_mib is None
+                      else max_original_mib*1024*1024)
     item,catalog_sha,ledger_sha=_approved_exact_source(
-        original_path=original_path,catalog=catalog,acquired_ledger=acquired_ledger)
+        original_path=original_path,catalog=catalog,
+        acquired_ledger=acquired_ledger,
+        max_original_bytes=max_source_bytes)
     original_file=safe_file(original_root,item.path)
     first=None
     evidence=None
@@ -180,6 +199,10 @@ def search_large_original_source(
         'derived_sha256':first['current_derivative_sha256'],
         'native_filedb_original_id':first['native_original_file_id'],
         'approved_original_full_bytes_rehashed':item.size,
+        'publisher_original_selected_byte_cap':max_source_bytes,
+        'extended_streaming_original_SHA_bound_explicitly_requested':
+            max_original_mib is not None,
+        'original_PDF_attestation_streamed_not_loaded_into_derived_FTS_RAM':True,
         'extracted_derivative_full_bytes_rehashed':len(blob),
         'extracted_source_characters_indexed_in_RAM':len(text),
         'temporary_source_units_scanned':evidence['source_units'],

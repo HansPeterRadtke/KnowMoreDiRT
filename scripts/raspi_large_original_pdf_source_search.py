@@ -28,6 +28,8 @@ def main():
     parser.add_argument('--original-path',required=True,help='One exact approved relative publisher PDF')
     parser.add_argument('--query',required=True)
     parser.add_argument('--top',type=int,default=3,help='1-5 original-excerpt candidates')
+    parser.add_argument('--max-original-mib',type=int,
+        help='Explicitly permit up to this many MiB of STREAMED original PDF SHA checks (1-384); omitted keeps existing 64-MiB default. Extracted-text RAM and page-verifier limits never change.')
     parser.add_argument('--snippet-characters',type=int,default=900)
     parser.add_argument('--catalog',type=Path,default=Path('/data/infra/etc/knowledge-library-sources.json'))
     parser.add_argument('--acquired-ledger',type=Path,default=LIBRARY/'_management/status.json')
@@ -47,7 +49,7 @@ def main():
         snippet_characters=args.snippet_characters,catalog=args.catalog,
         acquired_ledger=args.acquired_ledger,original_root=args.original_root,
         derived_root=args.derived_root,source_map_db=args.source_map,
-        native_db=args.native_db)
+        native_db=args.native_db,max_original_mib=args.max_original_mib)
     result['verified_utc']=datetime.now(timezone.utc).isoformat()
     raw=(json.dumps(result,indent=2,ensure_ascii=False)+'\n').encode('utf8')
     if destination is None:

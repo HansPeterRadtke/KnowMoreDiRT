@@ -207,6 +207,57 @@ class ReadOnlyLargeOriginalSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'bounded full-source scan'):
                 self.lookup()
 
+    def test_extended_large_original_MiB_cap_requires_explicit_bounded_opt_in(self):
+        # Simulate a large original without allocating 320MiB of mock data.
+        # A caller must explicitly select an enlarged complete-original SHA
+        # streaming budget; the default can never silently broaden.
+        actual_bytes=self.file.stat().st_size
+        self.assertGreater(actual_bytes,1)
+        with mock.patch.object(large,'MAX_ORIGINAL_BYTES',actual_bytes-1):
+            with self.assertRaisesRegex(ValueError,'bounded full-source scan'):
+                self.lookup()
+            extended=self.lookup(max_original_mib=1)
+            self.assertEqual(1024*1024,extended['publisher_original_selected_byte_cap'])
+            highest=self.lookup(max_original_mib=384)
+            self.assertEqual(384*1024*1024,highest['publisher_original_selected_byte_cap'])
+            self.assertTrue(extended['extended_streaming_original_SHA_bound_explicitly_requested'])
+            self.assertTrue(extended['original_PDF_attestation_streamed_not_loaded_into_derived_FTS_RAM'])
+        self.assertEqual(64*1024*1024,self.lookup()['publisher_original_selected_byte_cap'])
+        self.assertFalse(self.lookup()['extended_streaming_original_SHA_bound_explicitly_requested'])
+        for bad in (0,-1,385,True,2.5,'384',False,1000000):
+            with self.subTest(limit=bad),self.assertRaisesRegex(ValueError,'MiB opt-in'):
+                self.lookup(max_original_mib=bad)
+        # Even with a requested explicit cap, the normal extracted-source
+        # memory budget and source revision/physical page verifiers persist.
+        with mock.patch.object(large,'MAX_DERIVATIVE_BYTES',self.derived.stat().st_size-1):
+            with self.assertRaisesRegex(ValueError,'bounded RAM-only'):
+                self.lookup(max_original_mib=384)
+
+    def test_cli_rejects_impossible_or_boolean_MiB_budget_without_artefact(self):
+        cli=Path(__file__).resolve().parents[2]/'scripts/raspi_large_original_pdf_source_search.py'
+        base=[
+            sys.executable,str(cli),'--original-path',self.path,'--query','Vulkan pipeline',
+            '--original-root',str(self.f.orig),'--derived-root',str(self.f.derived),
+            '--catalog',str(self.f.manifest),'--acquired-ledger',str(self.f.ledger),
+            '--source-map',str(self.f.sm),'--native-db',str(self.f.native),
+        ]
+        output=self.f.audit/'extended-original-source.json'
+        allowed=subprocess.run([*base,'--max-original-mib','1','--output',str(output)],
+            capture_output=True,text=True,cwd=cli.parents[1],timeout=25,
+            env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
+        self.assertEqual(0,allowed.returncode,allowed.stderr[-500:])
+        self.assertEqual(0o600,output.stat().st_mode&0o777)
+        receipt=json.loads(output.read_text())
+        self.assertTrue(receipt['extended_streaming_original_SHA_bound_explicitly_requested'])
+        self.assertEqual(1024*1024,receipt['publisher_original_selected_byte_cap'])
+        for invalid in ('0','385','-1','True'):
+            denied=self.f.audit/('not-created-'+invalid+'.json')
+            response=subprocess.run([*base,'--max-original-mib',invalid,
+                '--output',str(denied)],capture_output=True,text=True,
+                cwd=cli.parents[1],timeout=25)
+            self.assertNotEqual(0,response.returncode)
+            self.assertFalse(denied.exists())
+
     def test_private_cli_output_no_overwrite_or_original_data_location(self):
         cli=Path(__file__).resolve().parents[2]/'scripts/raspi_large_original_pdf_source_search.py'
         output=self.f.audit/'source.json'
