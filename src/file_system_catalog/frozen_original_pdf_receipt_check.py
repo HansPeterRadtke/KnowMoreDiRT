@@ -70,10 +70,15 @@ def _assert_physical_attestation(old: dict, new: dict) -> bool:
 def _source_passages(record: dict, derivative: str) -> list[dict]:
     primary = record.get("source_excerpt_candidates")
     nav = record.get("possible_toc_navigation_excerpts_separate_from_source_passages", [])
+    bibliography = record.get(
+        "possible_bibliography_navigation_excerpts_separate_from_source_passages", []
+    )
     if (not isinstance(primary,list) or not isinstance(nav,list)
+            or not isinstance(bibliography,list)
             or len(primary)>_MAX_PAGES_PER_SOURCE
             or len(nav)>_MAX_PAGES_PER_SOURCE
-            or len(primary)+len(nav)>_MAX_PAGES_PER_SOURCE):
+            or len(bibliography)>_MAX_PAGES_PER_SOURCE
+            or len(primary)+len(nav)+len(bibliography)>_MAX_PAGES_PER_SOURCE):
         raise ValueError("unbounded archived PDF excerpts")
     if (record.get("returned_extracted_source_passage_candidates") != len(primary)
             or record.get("independently_physically_verified_publisher_PDF_pages")
@@ -89,7 +94,20 @@ def _source_passages(record: dict, derivative: str) -> list[dict]:
                 and row["physical_PDF_page_validation"].get("status")=="verified"
                 for row in nav)):
             raise ValueError("archived table-of-contents navigation page count inconsistent")
-    for row in primary+nav:
+    if "probable_bibliography_navigation_page_occurrences_in_separate_group" in record:
+        claimed_bibliography = record[
+            "probable_bibliography_navigation_page_occurrences_in_separate_group"
+        ]
+        if (type(claimed_bibliography) is not int or claimed_bibliography != sum(
+                isinstance(row,dict)
+                and isinstance(row.get("physical_PDF_page_validation"),dict)
+                and row["physical_PDF_page_validation"].get("status")=="verified"
+                for row in bibliography)):
+            raise ValueError("archived bibliography navigation page count inconsistent")
+    if bibliography and record.get("separate_probable_references_requested") is not True:
+        raise ValueError("unexpected separated reference excerpts without explicit source request")
+    excerpt_intervals = set()
+    for row in primary+nav+bibliography:
         if not isinstance(row,dict):
             raise ValueError("malformed archived publisher excerpt")
         excerpt = row.get("original_derived_excerpt")
@@ -106,6 +124,10 @@ def _source_passages(record: dict, derivative: str) -> list[dict]:
                 or hashlib.sha256(derivative[sstart:send].encode()).hexdigest()
                     != row["source_span_sha256"]):
             raise ValueError("archived excerpt is not the current SHA-attested source interval")
+        key = (start,end)
+        if key in excerpt_intervals:
+            raise ValueError("archived original source excerpt duplicated in navigation groups")
+        excerpt_intervals.add(key)
         unit = derivative[sstart:send]
         if (not _SOURCE_UNIT.match(unit)
                 or "[[SOURCE UNIT:" in unit[_SOURCE_UNIT.match(unit).end():]):
@@ -121,14 +143,30 @@ def _source_passages(record: dict, derivative: str) -> list[dict]:
             if (not isinstance(role,dict)
                     or type(role.get("pdf_physical_page_location_verified")) is not bool
                     or role["pdf_physical_page_location_verified"] !=
-                        (proof["status"]=="verified")
-                    or role.get("classification") != classify_pdf_source_excerpt(excerpt,proof)["classification"]):
-                raise ValueError("archived PDF table-of-contents role disagrees with source text")
+                        (proof["status"]=="verified")):
+                raise ValueError("archived PDF table-of-contents role or bibliography page proof invalid")
+            current_role = classify_pdf_source_excerpt(excerpt,proof)["classification"]
+            archived_role = role.get("classification")
+            # Older pre-bibliography annotation receipts legitimately called
+            # reference pages 'unclassified_original_text'. Exact PDF page
+            # proof is still independently checked; permit only this narrow
+            # conservative annotation upgrade for *primary* excerpts.
+            legacy_upgrade = (
+                row in primary and archived_role == "unclassified_original_text"
+                and current_role == "probable_bibliography"
+                and "visible_numbered_bibliography_entries" not in role
+            )
+            if archived_role!=current_role and not legacy_upgrade:
+                raise ValueError("archived PDF table-of-contents role or bibliography role disagrees with source text")
         if row in nav and (
             role is None or role["classification"]!="probable_table_of_contents"
         ):
             raise ValueError("unverified navigation role may not masquerade as TOC")
-    return primary+nav
+        if row in bibliography and (
+            role is None or role["classification"]!="probable_bibliography"
+        ):
+            raise ValueError("unverified navigation role may not masquerade as bibliography")
+    return primary+nav+bibliography
 
 
 def _normalize_source_receipt(receipt: dict) -> list[dict]:
@@ -143,6 +181,22 @@ def _normalize_source_receipt(receipt: dict) -> list[dict]:
                 or receipt.get("separate_SQlite_databases_not_atomic_cross_store") is not True
                 or receipt.get("cross_store_atomic_immutable_source_generation_pinned") is True):
             raise ValueError("unsupported, inconsistent or falsely atomic original PDF receipt")
+        if "separate_probable_references_requested" in receipt:
+            ref_flag=receipt["separate_probable_references_requested"]
+            if (type(ref_flag) is not bool or
+                    any(not isinstance(w,dict) or
+                        not isinstance(w.get("publisher_and_native_source_result"),dict)
+                        or w["publisher_and_native_source_result"].get(
+                            "separate_probable_references_requested",False
+                        ) is not ref_flag
+                        for w in rows)):
+                raise ValueError("archived broad PDF bibliography separation flags disagree")
+            total=receipt.get("probable_bibliography_physical_pages_separately_retained")
+            if (type(total) is not int or total != sum(
+                    w["publisher_and_native_source_result"].get(
+                        "probable_bibliography_navigation_page_occurrences_in_separate_group",0
+                    ) for w in rows)):
+                raise ValueError("archived broad PDF bibliography page totals disagree")
     elif schema == _SINGLE_SCHEMA:
         if (not isinstance(receipt.get("original_path"),str)
                 or receipt.get("complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query") is not True

@@ -185,3 +185,121 @@ def test_suppressed_toc_cannot_be_replaced_by_unrelated_work():
     assert got["independently_physically_verified_publisher_PDF_pages"] == 0
     assert got["probable_toc_navigation_page_occurrences_in_separate_group"] == 1
     assert got["existing_source_identity"] == "do-not-rewrite"
+
+
+BIBLIOGRAPHY = (
+    "[11] A. Person, B. Researcher, in Proc. Some Conference, 2025, pp. 100-110.\n"
+    "[12] C. Writer, D. Speaker, IEEE Journal of Speech, 2024, vol. 9.\n"
+    "[13] E. Researcher, F. Scientist, arXiv preprint arXiv:2501.00001, 2025.\n"
+    "[14] G. Author, H. Scientist, in Proc. Another Conference, 2023.\n"
+)
+MIXED_WITH_TWO_REFERENCES = (
+    "This paper ends with disclosure and acknowledgement of grant support.\n"
+    "The source gives the training setup and measurements in this passage.\n"
+    "[15] I. Researcher, IEEE Workshop, 2023.\n"
+    "[16] J. Author, in Proc. Another Conference, 2024.\n"
+)
+BODY_WITH_BRACKET_CITATIONS = (
+    "We use cpWER [29], a constrained permutation word error method [44]. "
+    "Following benchmark work [45] we evaluate both speaker-attributed "
+    "accuracy and conversational latency under synthetic overlap, without "
+    "making the bibliographic references the subject of this source section."
+)
+
+
+def test_probable_bibliography_classified_only_with_multiple_numbered_author_entries():
+    proof={"status":"verified","page":10}
+    observed=classify_pdf_source_excerpt(BIBLIOGRAPHY,proof)
+    assert observed["classification"]=="probable_bibliography"
+    assert observed["visible_numbered_bibliography_entries"]==4
+    assert observed["bibliography_publication_format_cues"]>=3
+    assert not observed["unclassified_excerpt_proves_factual_claim"]
+
+
+def test_mixed_publisher_discussion_and_references_not_discarded():
+    observed=classify_pdf_source_excerpt(MIXED_WITH_TWO_REFERENCES,{"status":"verified"})
+    assert observed["classification"]=="unclassified_original_text"
+    assert observed["visible_numbered_bibliography_entries"]==2
+
+
+def test_bracket_citations_inside_experiment_prose_are_not_bibliography_entries():
+    observed=classify_pdf_source_excerpt(BODY_WITH_BRACKET_CITATIONS,{"status":"verified"})
+    assert observed["classification"]=="unclassified_original_text"
+    assert observed["visible_numbered_bibliography_entries"]==0
+
+
+def test_named_references_heading_with_two_author_entries_classifies_probable_bibliography():
+    text="References\n" + "\n".join(BIBLIOGRAPHY.splitlines()[:2])
+    result=classify_pdf_source_excerpt(text,{"status":"verified"})
+    assert result["classification"]=="probable_bibliography"
+    assert result["references_heading_in_excerpt"]
+
+
+def test_heading_alone_and_single_bib_entry_do_not_force_reference_navigation():
+    result=classify_pdf_source_excerpt(
+        "References\n[11] A. Person, IEEE Journal of Speech, 2024.",
+        {"status":"verified"},
+    )
+    assert result["classification"]=="unclassified_original_text"
+
+
+def test_default_preserves_reference_then_body_order_without_separation():
+    old=original(hit(BIBLIOGRAPHY,page=10),hit(MIXED_WITH_TWO_REFERENCES,page=9),
+                 hit(BODY_WITH_BRACKET_CITATIONS,page=6))
+    before=deepcopy(old)
+    result=role_annotated_publisher_result(
+        old,separate_probable_toc=False,requested_passages=2
+    )
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["source_excerpt_candidates"]]==[10,9]
+    assert result["source_excerpt_candidates"][0]["pdf_source_excerpt_role"]["classification"]=="probable_bibliography"
+    assert result["possible_bibliography_navigation_excerpts_separate_from_source_passages"]==[]
+    assert result["probable_bibliography_navigation_page_occurrences_in_separate_group"]==0
+    assert old==before
+
+
+def test_optin_reference_group_separates_reference_only_and_preserves_mixed_original():
+    old=original(hit(BIBLIOGRAPHY,page=10),hit(MIXED_WITH_TWO_REFERENCES,page=9),
+                 hit(BODY_WITH_BRACKET_CITATIONS,page=6))
+    result=role_annotated_publisher_result(
+        old,separate_probable_toc=False,requested_passages=2,
+        separate_probable_references=True,
+    )
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["source_excerpt_candidates"]]==[9,6]
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["possible_bibliography_navigation_excerpts_separate_from_source_passages"]]==[10]
+    assert result["independently_physically_verified_publisher_PDF_pages"]==2
+    assert result["probable_bibliography_navigation_page_occurrences_in_separate_group"]==1
+    assert result["pre_role_candidate_count"]==3
+    assert old["source_excerpt_candidates"][0]["original_derived_excerpt"]==BIBLIOGRAPHY
+
+
+def test_reference_and_toc_can_be_separated_independently_without_losing_pages():
+    old=original(hit(TOC,page=8),hit(BIBLIOGRAPHY,page=10),hit(BODY,page=6))
+    result=role_annotated_publisher_result(
+        old,separate_probable_toc=True,requested_passages=1,
+        separate_probable_references=True,
+    )
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["source_excerpt_candidates"]]==[6]
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["possible_toc_navigation_excerpts_separate_from_source_passages"]]==[8]
+    assert [x["physical_PDF_page_validation"]["page"] for x in result["possible_bibliography_navigation_excerpts_separate_from_source_passages"]]==[10]
+    assert result["probable_toc_navigation_page_occurrences_in_separate_group"]==1
+    assert result["probable_bibliography_navigation_page_occurrences_in_separate_group"]==1
+
+
+def test_unverified_reference_location_never_counts_as_verified_physical_citation():
+    old=original(hit(BIBLIOGRAPHY,page=10,status="unverified"),hit(BODY,page=6))
+    result=role_annotated_publisher_result(
+        old,separate_probable_toc=False,requested_passages=1,
+        separate_probable_references=True,
+    )
+    assert result["probable_bibliography_navigation_page_occurrences_in_separate_group"]==0
+    assert result["independently_physically_verified_publisher_PDF_pages"]==1
+    assert result["possible_bibliography_navigation_excerpts_separate_from_source_passages"][0]["physical_PDF_page_validation"]["status"]=="unverified"
+
+
+def test_reject_truthy_non_boolean_reference_separation_flag():
+    old=original(hit(BODY,page=6))
+    with pytest.raises(ValueError):
+        role_annotated_publisher_result(
+            old,separate_probable_toc=False,requested_passages=1,
+            separate_probable_references=1,
+        )

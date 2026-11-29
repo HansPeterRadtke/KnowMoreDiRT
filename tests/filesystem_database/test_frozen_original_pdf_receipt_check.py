@@ -306,3 +306,132 @@ def test_multi_source_wrong_count_and_duplicate_identity_rejected(approved):
     multi["selected_original_count"]=3
     with pytest.raises(ValueError,match="inconsistent"):
         check(f,multi,verifier)
+
+
+def synthetic_bibliography_original_receipt(approved, *, separate: bool):
+    """Fully revision-bound synthetic source; fake physical verifier is test-only."""
+    f,path,derived,_existing,_verifier=approved
+    text=(
+        'KMD source provenance:\n'
+        '[[SOURCE UNIT: PDF page 1]]\n'
+        '[11] A. Author, "Overlap speech recognition," in Proc. Spoken Science, 2025, pp. 10-15.\n'
+        '[12] B. Writer, "Overlap speech recognition," IEEE Journal, vol. 7, 2024.\n'
+        '[13] C. Author, "Overlap speech recognition," arXiv preprint, 2024.\n'
+        '[14] D. Writer, "Overlap speech recognition," in Proc. Workshop, 2023.\n'
+        '[[SOURCE UNIT: PDF page 2]]\n'
+        'Our actual overlap speech recognition experiments test speaker identification '
+        'and time-constrained error rate on mixtures of two speakers at equal loudness.\n'
+    )
+    derived.write_text(text)
+    with sqlite3.connect(f.sm) as db:
+        db.execute("UPDATE originals SET derived_sha256=? WHERE source_path=?",
+                   (hashlib.sha256(derived.read_bytes()).hexdigest(),path))
+    fake=lambda _pdf,_sha,rows:[{
+        "status":"verified","page":1,"page_text_sha256":"a"*64,
+        "start_char":0,"end_char":60,"basis":"derivative_label_confirmed"
+    } for _ in rows]
+    selected=search_large_original_source(
+        original_path=path,query="overlap speech recognition",
+        original_root=f.orig,derived_root=f.derived,
+        catalog=f.manifest,acquired_ledger=f.ledger,
+        source_map_db=f.sm,native_db=f.native,
+        top=3,snippet_characters=900,page_verifier=fake,
+    )
+    role=role_annotated_publisher_result(
+        selected,separate_probable_toc=False,requested_passages=2,
+        separate_probable_references=separate,
+    )
+    return {
+        "schema":"kmd.optin_broad_original_body_pdf_source_discovery.v1",
+        "independent_verified_current_originals":[
+            {"lexical_rank":1,"publisher_and_native_source_result":role}
+        ],
+        "verified_originals_count":1,
+        "separate_SQlite_databases_not_atomic_cross_store":True,
+        "cross_store_atomic_immutable_source_generation_pinned":False,
+        "separate_probable_references_requested":separate,
+        "probable_bibliography_physical_pages_separately_retained":
+            role["probable_bibliography_navigation_page_occurrences_in_separate_group"],
+    },fake
+
+
+def test_optional_bibliography_receipt_physically_revalidates_all_selected_groups(approved):
+    f,path,derived,existing,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=True)
+    row=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    assert row["probable_bibliography_navigation_page_occurrences_in_separate_group"]>=1
+    expected=(
+        len(row["source_excerpt_candidates"])
+        +len(row["possible_bibliography_navigation_excerpts_separate_from_source_passages"])
+    )
+    valid=check(f,receipt,verifier)
+    assert valid["current_attested_originals"]==1
+    assert valid["retained_verified_physical_pdf_page_occurrences"]==expected
+    assert valid["current_originals"][0]["original_source_excerpt_count_revalidated"]==expected
+
+
+def test_archived_bibliography_count_tampering_refused(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=True)
+    source=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    assert source["probable_bibliography_navigation_page_occurrences_in_separate_group"]>=1
+    source["probable_bibliography_navigation_page_occurrences_in_separate_group"]+=1
+    receipt["probable_bibliography_physical_pages_separately_retained"]+=1
+    with pytest.raises(ValueError,match="bibliography navigation page count inconsistent"):
+        check(f,receipt,verifier)
+
+
+def test_archived_bibliography_role_forgery_refused(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=True)
+    source=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    item=source["possible_bibliography_navigation_excerpts_separate_from_source_passages"][0]
+    item["pdf_source_excerpt_role"]["classification"]="unclassified_original_text"
+    with pytest.raises(ValueError,match="bibliography role disagrees"):
+        check(f,receipt,verifier)
+
+
+def test_archived_bibliography_without_explicit_request_refused(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=True)
+    source=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    source["separate_probable_references_requested"]=False
+    receipt["separate_probable_references_requested"]=False
+    with pytest.raises(ValueError,match="unexpected separated reference excerpts"):
+        check(f,receipt,verifier)
+
+
+def test_old_pre_bibliography_annotation_still_attested_without_new_role_claim(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=False)
+    source=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    main=source["source_excerpt_candidates"]
+    assert any(r["pdf_source_excerpt_role"]["classification"]=="probable_bibliography"
+               for r in main)
+    for row in main:
+        if row["pdf_source_excerpt_role"]["classification"]=="probable_bibliography":
+            row["pdf_source_excerpt_role"]["classification"]="unclassified_original_text"
+            for key in ("visible_numbered_bibliography_entries",
+                        "bibliography_publication_format_cues",
+                        "references_heading_in_excerpt",
+                        "unclassified_excerpt_proves_factual_claim"):
+                row["pdf_source_excerpt_role"].pop(key,None)
+    source.pop("separate_probable_references_requested",None)
+    source.pop("probable_bibliography_navigation_page_occurrences_in_separate_group",None)
+    source.pop("possible_bibliography_navigation_excerpts_separate_from_source_passages",None)
+    receipt.pop("separate_probable_references_requested",None)
+    receipt.pop("probable_bibliography_physical_pages_separately_retained",None)
+    valid=check(f,receipt,verifier)
+    assert valid["retained_verified_physical_pdf_page_occurrences"]==len(main)
+
+
+def test_bibliography_reference_group_duplicate_source_excerpt_refused(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=True)
+    row=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    duplicate=copy.deepcopy(row["possible_bibliography_navigation_excerpts_separate_from_source_passages"][0])
+    row["source_excerpt_candidates"].append(duplicate)
+    row["returned_extracted_source_passage_candidates"]+=1
+    row["independently_physically_verified_publisher_PDF_pages"]+=1
+    with pytest.raises(ValueError,match="duplicated in navigation groups"):
+        check(f,receipt,verifier)

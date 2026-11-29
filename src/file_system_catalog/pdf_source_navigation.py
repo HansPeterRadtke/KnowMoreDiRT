@@ -19,8 +19,23 @@ _DOTTED_PAGE = re.compile(
     r"[ \t]*(?:[0-9]{1,5}|[ivxlcdm]{1,12})[ \t]*$"
 )
 _CONTENTS_HEADING = re.compile(r"(?im)^\s*(?:table of )?contents\s*$")
+# A numbered reference entry requires an author-looking token after the
+# bracket. Body citations such as "WER [29], ..." and "[44]. Here ..."
+# do not qualify. Two-column PDF text can place an entry after long spaces.
+_BIB_ENTRY = re.compile(
+    r"(?m)(?:^|[ \t]{3,})\[[1-9][0-9]{0,2}\][ \t]+"
+    r"(?:[A-Z][a-zA-Z-]+[ \t]+)?[A-Z](?:\.[ \t]*|[a-z]{2,})"
+)
+_BIB_CUE = re.compile(
+    r"(?i)(?:\barxiv\b|\bieee\b|\bacm\b|\bproc\.|"
+    r"\bproceedings\b|\bconference\b|\bjournal\b|\bdoi:|\bvol\.|\bpp\.)"
+)
+_REFERENCE_HEADING = re.compile(
+    r"(?im)^\s*(?:[0-9]+\.[ \t]*)?(?:references|bibliography|works cited)\s*$"
+)
 _MAX_EXCERPT = 2100
 _ROLE = "probable_table_of_contents"
+_REFERENCE_ROLE = "probable_bibliography"
 
 
 def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
@@ -37,20 +52,39 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     leader_count = len(_DOTTED_PAGE.findall(excerpt))
     has_heading = bool(_CONTENTS_HEADING.search(excerpt))
     probable = leader_count >= 3 or (has_heading and leader_count >= 2)
+    reference_entries = len(_BIB_ENTRY.findall(excerpt))
+    reference_cues = len(_BIB_CUE.findall(excerpt))
+    reference_heading = bool(_REFERENCE_HEADING.search(excerpt))
+    # Require at least three new numbered author entries in the excerpt
+    # plus publication-format cues; this intentionally leaves mixed pages
+    # and ambiguous bibliographies unlabeled rather than suppressing prose.
+    probable_reference = (
+        reference_cues >= 2 and
+        (reference_entries >= 3 or (reference_heading and reference_entries >= 2))
+    )
+    classification = (
+        _ROLE if probable else
+        _REFERENCE_ROLE if probable_reference else "unclassified_original_text"
+    )
     return {
-        "classification": _ROLE if probable else "unclassified_original_text",
+        "classification": classification,
+        "visible_numbered_bibliography_entries": reference_entries,
+        "bibliography_publication_format_cues": reference_cues,
+        "references_heading_in_excerpt": reference_heading,
         "visible_dotted_leader_page_reference_lines": leader_count,
         "contents_heading_in_excerpt": has_heading,
         "pdf_physical_page_location_verified": page_proof["status"] == "verified",
         "classification_from_current_sha_attested_extracted_excerpt_only": True,
         "publisher_intent_independently_inferred": False,
         "non_toc_excerpt_proves_factual_claim": False,
+        "unclassified_excerpt_proves_factual_claim": False,
         "classification_is_conservative_navigation_hint_not_semantic_answer": True,
     }
 
 
 def role_annotated_publisher_result(
-    original: dict, *, separate_probable_toc: bool, requested_passages: int
+    original: dict, *, separate_probable_toc: bool, requested_passages: int,
+    separate_probable_references: bool = False
 ) -> dict:
     """Keep all verified source locations; optionally separate TOC-like hits.
 
@@ -62,6 +96,7 @@ def role_annotated_publisher_result(
     if (not isinstance(original, dict)
             or original.get("complete_approved_original_and_derivative_SHA_native_identity_rechecked_after_query") is not True
             or type(separate_probable_toc) is not bool
+            or type(separate_probable_references) is not bool
             or type(requested_passages) is not int
             or not 1 <= requested_passages <= 3):
         raise ValueError("unverified publisher result or invalid TOC separation")
@@ -86,14 +121,18 @@ def role_annotated_publisher_result(
     if sum(row["physical_PDF_page_validation"]["status"] == "verified"
            for row in annotated) != expected_verified:
         raise ValueError("original reader physically verified page tally changed")
-    if separate_probable_toc:
-        navigational = [row for row in annotated
-                        if row["pdf_source_excerpt_role"]["classification"] == _ROLE]
-        retained = [row for row in annotated
-                    if row["pdf_source_excerpt_role"]["classification"] != _ROLE][:requested_passages]
-    else:
-        navigational = []
-        retained = annotated[:requested_passages]
+    navigational = []
+    bibliographic = []
+    remaining = []
+    for row in annotated:
+        classification = row["pdf_source_excerpt_role"]["classification"]
+        if separate_probable_toc and classification == _ROLE:
+            navigational.append(row)
+        elif separate_probable_references and classification == _REFERENCE_ROLE:
+            bibliographic.append(row)
+        else:
+            remaining.append(row)
+    retained = remaining[:requested_passages]
     physical_count = sum(
         row["physical_PDF_page_validation"]["status"] == "verified" for row in retained
     )
@@ -101,12 +140,20 @@ def role_annotated_publisher_result(
         row["physical_PDF_page_validation"]["status"] == "verified"
         for row in navigational
     )
+    reference_physical_count = sum(
+        row["physical_PDF_page_validation"]["status"] == "verified"
+        for row in bibliographic
+    )
     return {
         **original,
         "source_excerpt_candidates": retained,
         "independently_physically_verified_publisher_PDF_pages": physical_count,
         "returned_extracted_source_passage_candidates": len(retained),
         "possible_toc_navigation_excerpts_separate_from_source_passages": navigational,
+        "possible_bibliography_navigation_excerpts_separate_from_source_passages": bibliographic,
+        "separate_probable_references_requested": separate_probable_references,
+        "probable_bibliography_navigation_page_occurrences_in_separate_group":
+            reference_physical_count,
         "pre_role_candidate_count": len(raw),
         "probable_toc_navigation_page_occurrences_in_separate_group": navigation_physical_count,
         "possible_toc_annotation_uses_current_source_excerpts_not_model": True,

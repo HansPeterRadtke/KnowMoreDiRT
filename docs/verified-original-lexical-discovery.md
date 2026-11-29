@@ -409,3 +409,75 @@ Regression:
 ~~~bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests/filesystem_database   /data/venvs/home-hans-dev/bin/python -m pytest -q   tests/filesystem_database/test_frozen_original_pdf_receipt_check.py
 ~~~
+
+
+### Optional bibliography navigation safeguarding
+
+A publisher PDF can have a **verified physical page** while its matched text
+contains bibliography entries rather than experimental evidence or the
+author's explanation. The original-PDF body reader now conservatively labels
+some excerpt locations as `probable_bibliography` when at least three
+numbered author-style reference entries and multiple publication-format
+cues occur in the excerpt, or a genuine reference-list heading accompanies
+two such entries. Bracketed citations inside a technical paragraph do not
+by themselves qualify. The heuristic may miss unusual references and a
+mixed references/body page deliberately remains unclassified. An
+unclassified passage is **not** considered a verified factual answer.
+
+The **default** source discovery retains the same original ranking, passage
+order, original SHA, native FileDB identity and independently checked
+physical PDF pages. It adds a clearly qualified reference-navigation
+label but does not automatically hide, replace or discount any excerpt.
+For technical questions whose answer is likely in the paper's methods or
+results rather than its cited works, use the explicitly opt-in
+`--separate-probable-references` flag. It keeps bibliography-looking
+excerpts and their unchanged original-page proofs in
+`possible_bibliography_navigation_excerpts_separate_from_source_passages`,
+while allowing one additional already-source-verified passage to fill the
+normal list within the existing per-PDF limit. The original publisher
+bibliography remains discoverable, especially for bibliography questions.
+This is an optional *display and excerpt-selection safeguard*, not a
+new global reranker, source migration, bibliographic attribution engine,
+or truth classifier. It can be combined with the separate
+`--separate-probable-toc` option; both navigation groups remain distinct.
+
+For the current locally approved 2026 ISCA original
+`Modeling Overlapped Speech with Shuffles`, a frozen search returned
+publisher PDF pages ten and nine. Page ten contains multiple separately
+numbered bibliography entries, whereas page nine mixes acknowledgments
+and references and page six contains overlap experiments. The new
+opt-in result preserves the **same original rank-one document** but lists
+pages nine and six as ordinary source excerpts and retains page ten in
+the separate bibliography group. A second original with a bibliography
+match similarly kept its source identity and moved the reference page
+to navigation. Three different publisher originals supplied six checked
+non-bibliographic page locations and two separately retained
+bibliography locations. The source and page checks were independently
+repeated using the existing later-revalidation operator. This
+comparison exposes one additional candidate per original when the
+filter is enabled, so it is **not** an identical-budget top-two
+retrieval superiority claim or a blind corpus-wide accuracy estimate.
+
+Run a fresh private one-shot evidence lookup on Raspi after normal broker
+admission:
+
+~~~bash
+PYTHONDWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python \
+  scripts/raspi_broad_original_pdf_source_search.py \
+  --query 'overlapped speech shuffles speaker diarization error recognition experiments' \
+  --folder 'audio-video/interspeech-2026-new-professional-speech-multispeaker_overlap_and_diarization/' \
+  --top-originals 3 --top-passages 2 --separate-probable-references \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_PRIVATE_REFERENCE_SAFETY.json
+~~~
+
+Source-unit hashes, rights-approved originals, source-map revisions,
+native FileDB identifiers and current physical PDF page text are
+preserved. Old reports with no bibliography-role field remain readable
+and may be revalidated against the same publisher bytes. A new
+reference-navigation group must have an explicit opt-in flag, valid
+count, exact original-source excerpts, and retained physical-page
+evidence; a forged role or changed original fails closed. Neither the
+original work nor the private source excerpts are committed to Git.
+This is not an atomic shared source generation, OCR replacement, model
+inference, complete library index, or scientific conclusion validation.

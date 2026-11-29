@@ -380,15 +380,18 @@ def discover_broad_original_pdf_sources(
     max_original_mib: int = 64,
     page_verifier: Callable | None = None,
     separate_probable_toc: bool = False,
+    separate_probable_references: bool = False,
     require_all_terms: bool = False, anchor_term: str | None = None,
 ) -> dict:
     """Complete verified output only after existing per-PDF physical proof."""
     if (type(top_originals) is not int or not 1 <= top_originals <= MAX_SELECTED_DOCUMENTS
             or type(top_passages) is not int or not 1 <= top_passages <= 3
             or type(separate_probable_toc) is not bool
+            or type(separate_probable_references) is not bool
             or type(require_all_terms) is not bool):
         raise ValueError("one to three original PDF results and valid TOC mode required")
-    scanned_top = min(3, top_passages + (1 if separate_probable_toc else 0))
+    scanned_top = min(3, top_passages + int(separate_probable_toc)
+                      + int(separate_probable_references))
     start = time.monotonic()
     catalog_sha, receipt_sha = sha_file(catalog), sha_file(acquired_ledger)
     provisional, scope = shortlist_existing_originals(
@@ -438,6 +441,7 @@ def discover_broad_original_pdf_sources(
     results = [
         role_annotated_publisher_result(
             result, separate_probable_toc=separate_probable_toc,
+            separate_probable_references=separate_probable_references,
             requested_passages=top_passages
         ) for result in results
     ]
@@ -465,6 +469,11 @@ def discover_broad_original_pdf_sources(
         "separate_probable_toc_requested": separate_probable_toc,
         "probable_toc_physical_page_occurrences_separately_retained": sum(
             r["probable_toc_navigation_page_occurrences_in_separate_group"] for r in results
+        ),
+        "separate_probable_references_requested": separate_probable_references,
+        "probable_bibliography_physical_pages_separately_retained": sum(
+            r["probable_bibliography_navigation_page_occurrences_in_separate_group"]
+            for r in results
         ),
         "non_toc_detection_is_not_factual_answer_proof": True,
         "all_query_terms_required_in_one_original_source_window": require_all_terms,
