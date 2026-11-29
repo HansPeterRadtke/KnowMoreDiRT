@@ -228,6 +228,70 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
                         for z in row['stale_or_unverified_candidates_omitted']))
         self.assertTrue(results['all_returned_current_originals_within_literal_directory'])
 
+    def test_optin_metadata_original_navigation_preserves_two_existing_source_rank_lists(self):
+        old_cmd,oldfile=self.run_cli('metadata-default-dual.json')
+        self.assertEqual(0,old_cmd.returncode,old_cmd.stderr[-1100:])
+        new_cmd,newfile=self.run_cli('metadata-optin-third.json',
+                                     extra=('--include-metadata-path',))
+        self.assertEqual(0,new_cmd.returncode,new_cmd.stderr[-1100:])
+        previous=json.loads(oldfile.read_text())
+        three=json.loads(newfile.read_text())
+        self.assertEqual('kmd.readonly_publisher_first_source_unit_dual_lexical_discovery.v1',
+                         previous['schema'])
+        self.assertEqual('kmd.optional_firstunit_document_metadata_path_navigation.v1',
+                         three['schema'])
+        self.assertEqual(
+            {'literal','porter'},
+            set(previous['queries'][0]['independent_rank_channels']))
+        self.assertEqual(
+            {'literal','porter','metadata_path'},
+            set(three['queries'][0]['independent_rank_channels']))
+        self.assertNotIn('optional_metadata_title_path_navigation_enabled',previous)
+        self.assertTrue(three['optional_metadata_title_path_navigation_enabled'])
+        self.assertTrue(three['metadata_path_rank_is_not_original_content_evidence'])
+        self.assertTrue(three['metadata_path_rank_never_fused_with_original_source_ranks'])
+        self.assertTrue(three['every_metadata_navigation_hit_requires_full_current_original_and_derived_SHA_and_native_ID'])
+        for channel in ('literal','porter'):
+            self.assertEqual(
+                previous['queries'][0]['independent_rank_channels'][channel],
+                three['queries'][0]['independent_rank_channels'][channel])
+        meta=three['queries'][0]['independent_rank_channels']['metadata_path']['source_originals']
+        self.assertTrue(meta)
+        self.assertTrue(all(
+            z['rank_channel']=='metadata_title_and_source_path_only_bm25'
+            and z['current_approved_publisher_and_extracted_bytes_rehashed']
+            and z['native_original_filedb_entry_id']>0
+            and not z['factual_answer_verified'] and not z['quoted_text_is_original_publisher_bytes']
+            for z in meta))
+        target=meta[0]['original_path']
+        self.originals[target]['original'].write_bytes(
+            self.originals[target]['original'].read_bytes()+b' tampered')
+        proc,out=self.run_cli('metadata-optin-tampered.json',
+                              extra=('--include-metadata-path',))
+        self.assertEqual(0,proc.returncode,proc.stderr[-1100:])
+        result=json.loads(out.read_text())
+        checked=result['queries'][0]['independent_rank_channels']['metadata_path']
+        self.assertNotIn(target,[x['original_path'] for x in checked['source_originals']])
+        self.assertIn(target,[x['original_path'] for x in checked['stale_or_unverified_candidates_omitted']])
+
+    def test_explicit_source_phrase_and_metadata_are_separate_optin_schema(self):
+        proc,out=self.run_cli('metadata-with-required-source-phrase.json',
+                              extra=('--include-metadata-path',
+                                     '--require-source-phrase',
+                                     'wedding album proof source'))
+        self.assertEqual(0,proc.returncode,proc.stderr[-1200:])
+        result=json.loads(out.read_text())
+        self.assertEqual('kmd.optional_attested_first_source_unit_phrase_with_metadata_path.v1',
+                         result['schema'])
+        self.assertTrue(result['optional_metadata_title_path_navigation_enabled'])
+        self.assertEqual({'literal','porter','metadata_path'},
+                         set(result['queries'][0]['independent_rank_channels']))
+        for channel in ('literal','porter','metadata_path'):
+            for row in result['queries'][0]['independent_rank_channels'][channel]['source_originals']:
+                self.assertTrue(row['current_approved_publisher_and_extracted_bytes_rehashed'])
+                self.assertIn('explicit_required_source_phrase_proof',row)
+                self.assertFalse(row['factual_answer_verified'])
+
     def test_real_sqlite_and_original_sha_end_to_end_strict_firstunit(self):
         before={path:(i['original'].read_bytes(),i['derived'].read_bytes())
                 for path,i in self.originals.items()}

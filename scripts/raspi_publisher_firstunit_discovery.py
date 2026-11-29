@@ -6,8 +6,11 @@ DERIVATIVE. Search candidates are not quoted or promoted until a full original
 and derivative byte SHA, completed acquisition ledger and unique native FileDB
 original have been independently verified. No persistent new database, model,
 source acquisition, or existing KMD source/index mutation is performed.
-Batch several queries to amortize cold-start indexing. The two FTS rankings
-remain independent and never imply calibrated answer truth.
+Batch several queries to amortize cold-start indexing. The two default
+original-source FTS rankings remain independent and never imply answer truth.
+An explicit metadata/title/path option adds a separate document-navigation
+rank with its own schema, no source truth from metadata and no default extra
+FTS table, persistent index, altered model rank or extra download.
 """
 from __future__ import annotations
 
@@ -122,6 +125,8 @@ def main():
     choose.add_argument('--query')
     choose.add_argument('--queries-file',type=Path)
     ap.add_argument('--top',type=int,default=5)
+    ap.add_argument('--include-metadata-path',action='store_true',
+                    help='Opt in to an independently ranked document-title/path navigation channel; no source citation or factual claim is established by metadata alone.')
     ap.add_argument('--path-prefix',help='Opt-in exact original subfolder ending in /. Literal percent and underscore are not wildcards; only that folder is scanned.')
     ap.add_argument('--verify-pdf-previews',type=int,default=0,
                     help='Independently verify physical original page for at most this many results per channel/query (0..3)')
@@ -157,7 +162,7 @@ def main():
     start=time.monotonic()
     with sqlite3.connect(args.source_map.resolve().as_uri()+'?mode=ro',uri=True,timeout=12) as sm,\
          sqlite3.connect(args.native_db.resolve().as_uri()+'?mode=ro',uri=True,timeout=12) as native,\
-         FirstUnitRAMIndex() as idx:
+         FirstUnitRAMIndex(include_metadata_path=args.include_metadata_path) as idx:
         sm.execute('PRAGMA query_only=ON');native.execute('PRAGMA query_only=ON')
         index_receipt=load_complete_source_previews(source_map=sm,derived_root=args.derivative_root,
                                                     index=idx,path_prefix=args.path_prefix)
@@ -169,7 +174,9 @@ def main():
             required_pattern=(compiled_required_original_source_phrase(required_phrase)
                               if required_phrase is not None else None)
             channels={}
-            for channel in ('literal','porter'):
+            channel_names=(('literal','porter','metadata_path') if args.include_metadata_path
+                           else ('literal','porter'))
+            for channel in channel_names:
                 returned=[]
                 omitted=[]
                 source_phrase_excluded=[]
@@ -229,8 +236,9 @@ def main():
                             )
                     returned.append({'source_rank':len(returned)+1,'native_firstunit_candidate_id':ident,
                                      'lexical_bm25_not_probability':score,
-                                     'rank_channel':'literal_title_firstpage_bm25' if channel=='literal'
-                                       else 'porter_title_firstpage_bm25',**body})
+                                     'rank_channel':('literal_title_firstpage_bm25' if channel=='literal'
+                                                     else 'porter_title_firstpage_bm25' if channel=='porter'
+                                                     else 'metadata_title_and_source_path_only_bm25'),**body})
                 channels[channel]={'returned_current_originals':len(returned),
                                    'source_originals':returned,
                                    'stale_or_unverified_candidates_omitted':omitted,
@@ -258,8 +266,12 @@ def main():
                   'porter',channels['porter']['returned_current_originals'],
                   file=sys.stderr,flush=True)
     output={
-      'schema':('kmd.optional_attested_first_source_unit_phrase_gated_lexical.v1'
+      'schema':('kmd.optional_attested_first_source_unit_phrase_with_metadata_path.v1'
+                if any_source_phrase and args.include_metadata_path else
+                'kmd.optional_attested_first_source_unit_phrase_gated_lexical.v1'
                 if any_source_phrase else
+                'kmd.optional_firstunit_document_metadata_path_navigation.v1'
+                if args.include_metadata_path else
                 'kmd.readonly_publisher_first_source_unit_dual_lexical_discovery.v1'),
       **({'global_required_first_source_unit_phrase':global_required_phrase,
           **({'explicit_required_first_source_unit_phrase':global_required_phrase}
@@ -272,6 +284,12 @@ def main():
           'optional_original_physical_pdf_verification_attests_required_phrase_context_not_separate_query_excerpt':True}
          if any_source_phrase else {}),
       'generated_utc':datetime.now(timezone.utc).isoformat(),
+      **({'optional_metadata_title_path_navigation_enabled':True,
+          'metadata_path_rank_is_not_original_content_evidence':True,
+          'metadata_path_rank_never_fused_with_original_source_ranks':True,
+          'every_metadata_navigation_hit_requires_full_current_original_and_derived_SHA_and_native_ID':True,
+          'first_source_unit_only_for_displayed_preview_not_full_document_answer_verification':True}
+         if args.include_metadata_path else {}),
       **({'literal_source_directory_prefix':args.path_prefix,
           'all_returned_current_originals_within_literal_directory':all(
               candidate['original_path'].startswith(args.path_prefix)
@@ -294,7 +312,8 @@ def main():
       'warnings':['A source keyword or BM25 match does NOT prove relevance or answer correctness.',
                   'Publisher quotes are verified against current extracted source; literal publisher PDF physical page only where the separate verifier says verified.',
                   'Only the first bounded source unit of each extracted original is indexed. Distant facts and unextracted images/tables cannot be found by this candidate method.',
-                  'The two independent ranked lists are NOT fused, and source preview text is untrusted original data.'],
+                  ('Three independent ranked lists are NOT fused; metadata title/filename matches are document navigation ONLY, not source evidence.' if args.include_metadata_path
+                   else 'The two independent ranked lists are NOT fused, and source preview text is untrusted original data.')],
       'queries':result_rows,
     }
     body=(json.dumps(output,indent=2,ensure_ascii=False)+'\n').encode('utf8')

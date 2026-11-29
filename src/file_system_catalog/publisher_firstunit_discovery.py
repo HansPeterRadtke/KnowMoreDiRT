@@ -93,13 +93,26 @@ def validate_literal_source_directory_prefix(prefix:str|None)->str|None:
 
 class FirstUnitRAMIndex:
     """Temporary original-path-keyed dual FTS5 index, never a disk schema."""
-    def __init__(self,max_records:int=MAX_ROWS):
+    def __init__(self,max_records:int=MAX_ROWS,*,include_metadata_path:bool=False):
         if type(max_records) is not int or not 1<=max_records<=MAX_ROWS:
             raise ValueError('source preview cardinality must be bounded')
+        if type(include_metadata_path) is not bool:
+            raise ValueError('metadata title/path search must be explicitly opt-in')
         self.max_records=max_records
+        self.metadata_path_enabled=include_metadata_path
         self.db=sqlite3.connect(':memory:')
         self.db.execute("CREATE VIRTUAL TABLE literal USING fts5(title,source_topic,source_body,tokenize='unicode61 remove_diacritics 2 tokenchars _')")
         self.db.execute("CREATE VIRTUAL TABLE porter USING fts5(title,source_topic,source_body,tokenize='porter unicode61 remove_diacritics 2 tokenchars _')")
+        # Separate, opt-in source NAVIGATION only. Publisher-map titles and
+        # filesystem names are untrusted catalogue metadata, not quotations.
+        # The selected Entry still requires the complete publisher/derivative
+        # source SHA and unique native original ID before display.
+        if self.metadata_path_enabled:
+            self.db.execute(
+                "CREATE VIRTUAL TABLE metadata_path USING fts5("
+                "title,basename,path_terms,"
+                "tokenize='unicode61 remove_diacritics 2 tokenchars _')"
+            )
         self.entries:dict[int,Entry]={}
         self.failed_samples:list[dict]=[]
         self.bytes_sampled=0
@@ -143,6 +156,15 @@ class FirstUnitRAMIndex:
         for name in ('literal','porter'):
             self.db.execute(f'INSERT INTO {name}(rowid,title,source_topic,source_body) VALUES(?,?,?,?)',
                             (nextid,title,source_topic,segment))
+        # No third FTS table, RAM allocation or extra tokenization is
+        # incurred at all by the ordinary default two-channel search.
+        if self.metadata_path_enabled:
+            basename=re.sub(r'[-_.]+',' ',Path(path).stem)
+            path_terms=re.sub(r'[-_/\.]+',' ',path)
+            self.db.execute(
+                'INSERT INTO metadata_path(rowid,title,basename,path_terms) VALUES(?,?,?,?)',
+                (nextid,title,basename,path_terms),
+            )
         self.entries[nextid]=Entry(path,original_sha,derived_sha,derived_path,title,label,start,end,segment)
 
     def commit(self):
@@ -150,7 +172,8 @@ class FirstUnitRAMIndex:
         self.db.commit()
 
     def ranked(self,query:str,*,channel:str,limit:int=50) -> list[tuple[Entry,int,float]]:
-        if self.closed or channel not in ('literal','porter'):
+        if (self.closed or channel not in ('literal','porter','metadata_path')
+                or channel=='metadata_path' and not self.metadata_path_enabled):
             raise ValueError('unsupported publisher lexical source discovery channel')
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError('unbounded source candidate count')
@@ -158,7 +181,13 @@ class FirstUnitRAMIndex:
         if not terms:
             raise ValueError('no informative first-source-unit search terms')
         clause=' OR '.join('"'+term.replace('"','""')+'"' for term in terms)
-        rows=self.db.execute(f'SELECT rowid,bm25({channel},3.0,0.4,1.0) FROM {channel} '
+        # This third channel has no source-body BM25 at all: the title/path
+        # identifies promising DOCUMENTS, never substantiates a proposition.
+        # BM25 scales are incomparable across channels; do not fuse scores.
+        bm25_weights=((4.0,3.0,0.1) if channel=='metadata_path'
+                      else (3.0,0.4,1.0))
+        bind=','.join(str(w) for w in bm25_weights)
+        rows=self.db.execute(f'SELECT rowid,bm25({channel},{bind}) FROM {channel} '
                              f'WHERE {channel} MATCH ? ORDER BY 2,rowid LIMIT ?',
                              (clause,limit)).fetchall()
         return [(self.entries[ident],ident,float(score)) for ident,score in rows]

@@ -472,6 +472,87 @@ class PublisherFirstUnitDiscoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.idx.ranked('and of the',channel='literal')
         with self.assertRaises(ValueError):self.idx.ranked('nonzero',channel='literal',limit=0)
 
+    def test_optin_title_and_path_channel_complements_source_text_without_promoting_metadata(self):
+        self.idx.close()
+        self.idx=FirstUnitRAMIndex(max_records=4,include_metadata_path=True)
+        self.addCleanup(self.idx.close)
+        self.add_source('unity-engine/manual--shaders--shader-graph.html',
+                        'Unity 6.3 LTS — Creating shaders with Shader Graph',
+                        '[[SOURCE UNIT: HTML body]]\n'
+                        'An editor-based graph can be used to construct programmable '
+                        'surface materials. This sentence is an authentic derived source unit.',
+                        3)
+        self.add_source('unrelated/graph-compiler-optimization.html',
+                        'Graph compilation optimization',
+                        '[[SOURCE UNIT: HTML body]]\n'
+                        'A long unrelated note about shader graph model construction '
+                        'and rendering workflows. It has no publisher identity linking '
+                        'it to the requested Unity manual.',
+                        4)
+        self.load()
+        query='Create a node graph rather than hand-writing HLSL shader source code in Unity.'
+        meta=self.idx.ranked(query,channel='metadata_path',limit=4)
+        self.assertTrue(meta)
+        self.assertEqual('unity-engine/manual--shaders--shader-graph.html',
+                         meta[0][0].original_path)
+        self.assertEqual(4,len(self.idx.entries))
+        # Existing body-rank views remain separate; the new catalogue rank is
+        # not a factual quote or a calibrated semantic score.
+        self.assertEqual(['papers/rare.pdf'],
+                         [e.original_path for e,_,_ in self.idx.ranked(
+                             'semantic fact utility reward',
+                             channel='literal',limit=4)])
+        src=meta[0][0]
+        proof=verify_index_candidate(
+            entry=src, original_root=self.originals,
+            derived_root=self.derivatives,
+            completed_receipts=self.receipts,
+            native_db=self.native,source_map=self.sm,
+            query=query,
+        )
+        self.assertTrue(proof['current_approved_publisher_and_extracted_bytes_rehashed'])
+        self.assertEqual(3,proof['native_original_filedb_entry_id'])
+        self.assertFalse(proof['quoted_text_is_original_publisher_bytes'])
+        self.assertFalse(proof['factual_answer_verified'])
+        self.assertEqual('not_pdf',proof['source_pdf_page_map_integrity']['status'])
+
+    def test_metadata_title_path_candidate_still_fails_changed_original_and_derived_sha(self):
+        self.idx.close()
+        self.idx=FirstUnitRAMIndex(max_records=4,include_metadata_path=True)
+        self.addCleanup(self.idx.close)
+        self.add_source('unity-engine/manual--shader-graph.html','Shader Graph Manual',
+                        '[[SOURCE UNIT: HTML body]]\n'
+                        'The documented original page explains nodes and material shaders.',
+                        3)
+        self.load()
+        row=self.idx.ranked('shader graph material nodes',channel='metadata_path',limit=3)[0][0]
+        kwargs={'entry':row,'original_root':self.originals,
+                'derived_root':self.derivatives,
+                'completed_receipts':self.receipts,
+                'native_db':self.native,'source_map':self.sm,
+                'query':'shader graph material nodes'}
+        proof=verify_index_candidate(**kwargs)
+        self.assertEqual(3,proof['native_original_filedb_entry_id'])
+        original=self.papers[row.original_path]['original']
+        with original.open('ab') as f:f.write(b' forged!')
+        with self.assertRaisesRegex(ValueError,'full SHA differs'):
+            verify_index_candidate(**kwargs)
+        original.write_bytes(original.read_bytes()[:-8])
+        derivative=self.papers[row.original_path]['derived']
+        derivative.write_bytes(derivative.read_bytes()+b' forged!')
+        with self.assertRaisesRegex(ValueError,'full SHA differs'):
+            verify_index_candidate(**kwargs)
+
+    def test_default_does_not_create_metadata_fts_or_support_unrequested_source_channel(self):
+        self.load()
+        with self.assertRaisesRegex(ValueError,'unsupported publisher'):
+            self.idx.ranked('material node model',channel='metadata_path',limit=3)
+        self.assertFalse(self.idx.metadata_path_enabled)
+        tables=self.idx.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        self.assertNotIn(('metadata_path',),tables)
+        with self.assertRaisesRegex(ValueError,'explicitly opt-in'):
+            FirstUnitRAMIndex(include_metadata_path='false')
+
     def test_original_full_shas_exact_body_offsets_and_native_identity_reverified(self):
         self.load()
         entry=next(x for x in self.idx.entries.values() if x.original_path=='papers/rare.pdf')

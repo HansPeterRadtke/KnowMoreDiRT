@@ -1164,6 +1164,41 @@ confidence or factual accuracy. The two lists are NOT fused or substituted for
 native semantic ranking; other projects may still use ordinary folder and
 grep searches directly on the preserved original files.
 
+The optional **--include-metadata-path** adds a separate third
+**document-navigation** rank to this same temporary RAM index. It searches
+only the source-map title and normalized original document basename and path
+with FTS5 title, basename and path weights four, three and point-one. A title
+or filename is metadata, **not** a publisher-original quotation or proof of
+an answer. Every candidate displayed under this rank still goes through
+the same original-publisher SHA, complete derived-source SHA, unique native
+KnowMoreDiRT FileDB identity and exact derived first-source-unit coordinate
+checks as the two ordinary channels. Neither the original literal/Porter
+rankings nor native semantic search are modified or fused. No model inference,
+source download or persistent alternative index is created.
+
+On the unchanged, previously frozen twenty-seven independent original-source
+reference questions, the literal and Porter channels together returned
+twenty-one known correct sources within their respective top-ten candidate
+lists. This optional independent title/path rank added **four more** previously
+missing known sources, for twenty-five of twenty-seven across the three
+unfused lists. The same frozen five multi-original questions had eleven
+known source labels; the optional rank recovered the one label absent from
+both first-unit channels, bringing the presence-only union to eleven.
+These are source-navigation labels in an existing known-answer sample,
+**not** proof of general blind retrieval recall, physical PDF page identity,
+answer truth or any improvement in the unchanged default ranking. The four
+newly recovered publisher originals, derived bytes and unique FileDB source
+IDs were independently rehashed after search. Private evidence is retained
+in the established source-revision search-audit directory; no original was
+modified to fit the benchmark.
+
+An original without any usable bounded first publisher source unit remains
+absent even from this third channel. Its absence does **not** mean the
+archived document is missing or cannot answer a question in a later section.
+Use a complete-source search or directly inspect the original for those cases.
+An explicit folder filter still applies literally to all enabled channels;
+do not infer the publisher edition from question wording alone.
+
 The operator normally reads **only sixteen kibibytes** from each completed
 source-map derivative and selects the **earliest usable original publisher
 source unit**. PDF title, copyright and cover pages may be empty, and some
