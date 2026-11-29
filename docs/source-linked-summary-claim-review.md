@@ -50,18 +50,32 @@ another worker may update an index or original **after** the review finishes.
 
 ## Interpret review candidates, not scores of correctness
 
-The numeric locator has three explicitly different kinds. An
-**exact_percent_text** match includes the percent sign with the same
-spelling as the generated claim. A **numerically_equivalent_percent_text**
-match has a percentage with equivalent numeric value but different decimal
-precision, such as zero percent versus zero-point-zero percent. A
-**bare_number_no_unit** match is only a number without a percent symbol,
-often because a PDF table prints the percentage unit in its column heading.
-The last two are **candidate locations only**: compare the original table
-heading, row, control, units and experiment before accepting any claim.
-Neither numerical equality nor matching a bare cell proves a percentage,
-let alone that the same metric or test is being described. Values without a
-text-layer match remain unresolved, not automatically false.
+The numeric locator distinguishes **four** source-text forms. An
+**exact_percent_text** match includes the same percent-sign literal as a
+generated claim. A **numerically_equivalent_percent_text** match has the
+same numeric value with different decimal precision, such as `0%` and
+`0.0%`. A **spelled_percent_unit** match occurs when the publisher writes
+`39.5 percent` or `39,5 per cent` but a generated summary uses `39.5%`.
+The percent word must be complete, immediately follow the numeric value
+apart from whitespace, and have the same decimal value: an unrelated
+`139.5`, `39.5 percentile`, or number on another summary-node interval is
+not a percent-unit match. The source locator reports the existing cautious
+`different_numeric_format_same_percent_value_verify_context` status,
+with the new explicit field
+`source_percent_word_unit_present_at_matched_value: true`. This removes
+false **missing-unit** review alarms from correctly spelled academic prose;
+it does **not** prove the same subject, sample, metric, denominator, or
+experiment was described. The `source_percent_symbol_present_at_matched_value`
+field remains false for spelled units, because the publisher printed a word.
+
+A **bare_number_no_unit** match remains only a number without a percent
+sign *or* spelled percentage unit, sometimes because a PDF table prints
+its unit in the column heading. Such numbers still require extra
+table-heading, row, subject, unit and experiment review. All four match
+kinds remain **source-navigation candidates only**, never factual approval
+of a generated summary. Values absent from text may occur solely in a
+publisher figure and remain unresolved, not automatically false. Source
+positions, SHA hashes and node-span boundaries remain unchanged.
 
 The quantified_summary_claim label means a generated summary contains a
 percentage. The reviewer locates identical numeric text in the verified

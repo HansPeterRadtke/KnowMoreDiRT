@@ -337,6 +337,70 @@ class SourceClaimEvidenceCandidatesTest(unittest.TestCase):
         self.assertEqual([],c["original_extracted_table_row_attribution_candidates"])
         self.assertEqual("NONE",c["automatic_truth_verdict"])
 
+    def test_written_percent_unit_from_original_is_not_bare_unattributed_table_cell(self):
+        # From a real, approved original: the publisher writes "percent",
+        # whereas generated summaries abbreviate the same unit with "%".
+        # Evidence remains a mere locator, never a truth/subject verdict.
+        original=(
+            "[[SOURCE UNIT: PDF page 72]]\n"
+            "Among respondents, 39.5 percent of those interviewed "
+            "reported considering migration.\n"
+        )
+        report=scan_summary_claims(
+            summary="The report says 39.5% considered migration.",
+            source=original,
+        )
+        self.assertEqual(1,report["review_candidates"])
+        c=report["claims"][0]
+        self.assertEqual("different_numeric_format_same_percent_value_verify_context",
+                         c["evidence_status"])
+        self.assertEqual("spelled_percent_unit",c["source_numeric_text_match_kind"])
+        self.assertFalse(c["source_percent_symbol_present_at_matched_value"])
+        self.assertTrue(c["source_percent_word_unit_present_at_matched_value"])
+        self.assertFalse(c["matching_bare_number_is_not_percentage_unit_proof"])
+        self.assertEqual("NONE",c["automatic_truth_verdict"])
+        self.assertEqual(1,len(c["source_evidence"]))
+        locator=c["source_evidence"][0]
+        self.assertEqual("PDF page 72",locator["source_unit_label"])
+        self.assertEqual(original[locator["start_char"]:locator["end_char"]],
+                         locator["source_excerpt"])
+        self.assertEqual(hashlib.sha256(locator["source_excerpt"].encode()).hexdigest(),
+                         locator["excerpt_sha256"])
+
+    def test_written_percent_unit_accepts_same_number_in_other_decimal_spellings(self):
+        for literal in ("39.5 percent", "39.50 percent", "39,5 per cent",
+                        "39.5\nPercent", "39.5\tper  cent"):
+            with self.subTest(original=literal):
+                source="[[SOURCE UNIT: PDF page 8]]\nValue was "+literal+" in this study."
+                claim=scan_summary_claims(
+                    summary="The study recorded 39.5%.",source=source,
+                )["claims"][0]
+                self.assertEqual("spelled_percent_unit",claim["source_numeric_text_match_kind"])
+                self.assertEqual("different_numeric_format_same_percent_value_verify_context",
+                                 claim["evidence_status"])
+                self.assertTrue(claim["source_percent_word_unit_present_at_matched_value"])
+                self.assertEqual("NONE",claim["automatic_truth_verdict"])
+
+    def test_percent_word_does_not_match_similar_prefix_or_unrelated_source_unit(self):
+        for bad in ("139.5 percent", "39.50 percentile", "39.5 percentage",
+                    "39.5 percentage points", "39.5000 percent"):
+            with self.subTest(bad=bad):
+                claim=scan_summary_claims(
+                    summary="The value is 39.5%.",
+                    source="[[SOURCE UNIT: PDF page 9]]\n"+bad,
+                )["claims"][0]
+                self.assertNotEqual("spelled_percent_unit",claim["source_numeric_text_match_kind"])
+                self.assertFalse(claim["source_percent_word_unit_present_at_matched_value"])
+        first="[[SOURCE UNIT: PDF page 2]]\n39.5 percent of respondents.\n"
+        second="[[SOURCE UNIT: PDF page 3]]\n39.5 observations.\n"
+        c=scan_summary_claims(
+            summary="39.5% of respondents.",source=first+second,
+            source_start_char=len(first),source_end_char=len(first+second),
+        )["claims"][0]
+        self.assertEqual("bare_number_no_unit",c["source_numeric_text_match_kind"])
+        self.assertFalse(c["source_percent_word_unit_present_at_matched_value"])
+        self.assertTrue(all("page 3" in v["source_unit_label"] for v in c["source_evidence"]))
+
     def test_numeric_table_cell_without_percent_unit_is_only_review_candidate(self):
         source=(
             "[[SOURCE UNIT: PDF page 9]]\n"

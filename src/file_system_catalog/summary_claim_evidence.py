@@ -238,6 +238,24 @@ def scan_summary_claims(
                 if positions:
                     match_kind = "numerically_equivalent_percent_text"
             if not positions:
+                # Prose in real publisher originals often spells out the
+                # percentage unit: "39.5 percent" or "39,5 per cent". The
+                # generated summary may abbreviate that SAME unit as "39.5%".
+                # Strict numeric boundaries plus a complete unit *word*
+                # distinguish such a source locator from a bare table cell,
+                # a percentile, a longer number or an unrelated page.
+                # This is still lexical source evidence, NOT a truth verdict.
+                spelled_unit = re.compile(
+                    r"(?<![\w.,])(?P<number>\d{1,3}(?:[.,]\d{1,3})?)"
+                    r"\s+(?:percent|per\s+cent)\b", re.I,
+                )
+                expected = Decimal(value)
+                positions = [source_start_char + match.start() for match in
+                             islice(spelled_unit.finditer(scoped_source), 5000)
+                             if Decimal(match.group("number").replace(",", ".")) == expected]
+                if positions:
+                    match_kind = "spelled_percent_unit"
+            if not positions:
                 # PDF tables sometimes omit '%' in the cell and put the unit
                 # in a column header. The bare number is *only* a locator;
                 # it does not establish that this cell measures a percentage.
@@ -281,6 +299,8 @@ def scan_summary_claims(
                     "exact_percent_text": "exact_numeric_text_occurs_in_extracted_source",
                     "numerically_equivalent_percent_text":
                         "different_numeric_format_same_percent_value_verify_context",
+                    "spelled_percent_unit":
+                        "different_numeric_format_same_percent_value_verify_context",
                     "bare_number_no_unit":
                         "number_without_percent_symbol_check_original_table_or_figure_unit",
                     "no_text_match": "not_found_in_extracted_text_check_original_figures",
@@ -288,6 +308,8 @@ def scan_summary_claims(
                 "source_numeric_text_match_kind": match_kind,
                 "exact_text_occurrence_of_summary_percent": match_kind == "exact_percent_text",
                 "source_percent_symbol_present_at_matched_value": source_percent_literal_present,
+                "source_percent_word_unit_present_at_matched_value":
+                    match_kind == "spelled_percent_unit",
                 "matching_bare_number_is_not_percentage_unit_proof":
                     match_kind == "bare_number_no_unit",
                 "source_evidence": evidence,
