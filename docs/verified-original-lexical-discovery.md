@@ -146,3 +146,85 @@ Tests include malicious query syntax, both tokenizers, bounded input, the
 current native summary revision, a changed original, stale source-map
 metadata, source-identity verification and clear separation of discovered
 original candidates from original-passage factual proof.
+
+## Opt-in full extracted-body PDF lookup before summary completion
+
+The existing summary-root lexical reader above can only find words preserved
+in a **completed generated summary**. For a narrowly specified research
+question when the summary missed the relevant original, the separate
+`scripts/raspi_broad_original_pdf_source_search.py` searches the extracted
+body text of **already acquired approved publisher PDFs** across selected
+library folders or the full library. It does not alter the native semantic
+ranker, and it has no model dependency. Ordinary folder/grep search remains
+available independently.
+
+It first scans existing private `.pdf.txt` derivatives with bounded GNU grep
+for one literal query term, optionally screens for a second term as a necessary
+local-cooccurrence prerequisite, then evaluates a bounded proximity window in
+the actual `[[SOURCE UNIT: ...]]` body. Generated KMD provenance headers and
+file-title metadata are **not** evidence for its body score. This is
+**lexical navigation**, not semantic equivalence, a relevance probability,
+a correct answer or a claim about complete library recall. Overly broad
+requests, too many candidate files, a source text revision mismatch, an
+unexpected symlink or a missing publisher approval fail closed.
+
+The search can return up to three separately ranked PDFs. For every selected
+source, the existing KMD original-source reader rechecks the approved
+acquisition rights and actual publisher PDF SHA, the entire extracted text
+SHA, current source-map revision, native FileDB original identity and the
+actual physical PDF page text for candidate excerpts. It performs current
+source/derivative revision checks again after the complete query. A physical
+page reported as unverified stays explicitly unverified. The original and
+source-map and native SQLite stores are separate and do **not** offer an
+atomic cross-database generation; this is not a safe live search cutover.
+
+Usage on Raspi, after broker admission for a large whole-corpus read:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python \
+  /data/src/github/KnowMoreDiRT/scripts/raspi_broad_original_pdf_source_search.py \
+  --query 'agent goal hijack' --folder 'ai-agents/' \
+  --top-originals 3 --top-passages 2 \
+  --output '/data/var/knowmoredirt/knowledge-library/search-audit/NEW-PRIVATE-EVIDENCE.json'
+~~~
+
+The `--folder` value must be a literal pre-existing relative directory
+prefix such as `graphics/` or `audio-video/`. An omitted folder searches
+the full PDF-derived corpus. The default streamed publisher original cap is
+64 MiB per selected document. A specifically approved previously acquired
+large book can be inspected with explicit `--max-original-mib 384`; aggregate
+selected publisher SHA input remains 640 MiB, each derived original is at most
+24 MiB, and top results cannot exceed three originals with three excerpts
+per original. The source map may contain valid non-PDF originals, extracted
+sidecars for nonstandard OCR, and source files too large for these limits;
+none are claimed covered by this PDF-only method. Every request creates a
+distinct mode-0600 private receipt and never writes a native search index.
+
+On November twenty-ninth a frozen four-positive/one-negative source-navigation
+check selected the expected official OWASP agent-safety PDF, the ACL OctoTools
+paper, a speaker-diarization boundary paper and Ray Tracing Gems II. Six,
+five, six and six physical PDF-page **occurrences**, respectively, were verified
+among the selected original results; repeated physical pages or excerpts
+are not new independent documents or factual answers. The intentionally
+irrelevant request returned zero verified excerpts. The unscoped
+`tool cards visualization` case had three physically verified source
+documents; its query took 85.339 seconds before, and 79.575 seconds after,
+a secondary source-text prefilter, with the **same exact selected document
+order and five physical page numbers**. This is a modest observed performance
+improvement, not proven general speed superiority or a blind recall result.
+
+Private frozen case IDs, source hashes, page evidence and current extraction
+metadata are retained in the owner's restricted source-audit directory
+`20261129-broad-original-lexical-discovery`. Publisher-original bytes,
+private retrieval output, and licensed full text must not enter this Git
+repository. Existing source workers, model endpoints, backend ranking and
+download permissions remain unchanged.
+
+Regression:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
+  /data/venvs/home-hans-dev/bin/python -m pytest -q \
+  tests/filesystem_database/test_broad_original_pdf_source_lookup.py
+~~~
