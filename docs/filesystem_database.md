@@ -145,6 +145,58 @@ publisher original was independently hashed. Two background workers
 continue, and the private strict full-source auditor provides a
 stronger but separately bounded original/derived/native graph proof.
 
+### Read the full original of a large technical PDF before its summaries finish
+
+A large archived standard can have a completely extracted original source
+but no current recursive summary yet. The ordinary first-source-unit and
+scoped complete-document readers have smaller limits; this does not mean
+that the original must wait for a new model job or another download.
+
+For a single *explicitly approved*, already acquired PDF, use the new
+**opt-in, read-only full-original FTS**. It creates a temporary in-memory
+index of every usable source section of that one current extracted PDF,
+searches the complete source rather than silently stopping at the first
+page, checks current original/derivative SHA and the unique native FileDB
+original ID before and after, then checks each selected excerpt against
+the actual corresponding physical publisher PDF page separately.
+
+    KMD=/data/src/github/KnowMoreDiRT
+    PY=/data/var/knowmoredirt/semantic-venv/bin/python
+    "$PY" "$KMD/scripts/raspi_large_original_pdf_source_search.py" \
+      --original-path graphics/standards/vulkan-specification.pdf \
+      --query 'VkCmdPipelineBarrier2 VkDependencyInfo srcStageMask dstStageMask synchronization' \
+      --top 3 --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW-private-Vulkan-source-proof.json
+
+The one-source limits are 64 MiB of original PDF, 24 MiB of extracted
+derivative bytes, twenty million decoded characters, thirty thousand
+ephemeral passages, five source excerpts and a bounded 20-second physical
+page verification. Files beyond these limits **fail explicitly**, not
+quietly sampled. The scope is an exact approved relative original path,
+not a guessed publisher version. This operator never starts model inference,
+modifies the original or native FileDB, downloads documents, writes a
+persistent alternative index or changes existing search rankings.
+
+The actual 28.4 MB Khronos Vulkan specification has 16.6 million decoded
+source characters but currently **zero** completed recursive summaries.
+A fresh bounded full-source query found the VkCmdPipelineBarrier2 and
+VkDependencyInfo synchronization passages. Three returned excerpts were
+independently reproduced on publisher PDF physical pages **510, 508 and
+505**, with the original and derivative full SHA and native source ID
+rechecked. A separate prespecified dynamic-rendering query located
+VkRenderingInfo and vkCmdBeginRendering on three more verified physical
+PDF pages, **626, 2724 and 2989**. These are **source-location proofs**,
+not proof the passages answer any engineering question correctly.
+
+The source-derived passage, its word matches, the independently checked
+physical PDF page and its page-text SHA are explicitly distinct output
+fields. An unverified physical page is labeled unverified; an excerpt from
+derived PDF text is not a literal original PDF byte quotation. A machine
+OCR sidecar may be current and SHA-bound, but still is not inherently
+correct as publisher-authored text. The two separate index databases
+remain independently committed, so these repeated readbacks do not
+promise an atomic shared immutable generation. The original file/folder
+and ordinary grep search continue to work.
+
 ## Source-complete concise retry and ranking rejection evidence, November 2026
 
 [The summarization recovery and ranking audit](kmd-summary-retry-and-ranking-audit-2026-11-07.md)
