@@ -303,3 +303,86 @@ def test_reject_truthy_non_boolean_reference_separation_flag():
             old,separate_probable_toc=False,requested_passages=1,
             separate_probable_references=1,
         )
+
+
+AUTHOR_YEAR_BIBLIOGRAPHY = (
+    "R. Researcher and K. Scientist. 2023. Decomposed Prompting: A Modular "
+    "Approach for Complex Reasoning. In Proc. ICLR'23.\n"
+    "A. Smith and J. Programmer. 2017. Proximal Policy Optimization "
+    "Algorithms. CoRR, abs/1707.06347.\n"
+    "M. Lahmy and R. Yozevitch. 2025. Fixed-Budget Evidence Assembly "
+    "for Retrieval. CoRR, abs/2512.10787.\n"
+    "B. Study and A. Researcher. 2025a. Adaptive Query Retrieval "
+    "by Reinforcement Learning. In Proc. ACL.\n"
+    "A. Scientist. 2016. Modeling Sequential Decisions. Journal of AI.\n"
+)
+AUTHOR_YEAR_BODY = (
+    "In 2017. Results with reinforcement learning advanced substantially. "
+    "In 2023. Similar methods improved. In 2025. We measured ablations "
+    "for retrieval under HotpotQA. The measured F1 scores changed "
+    "with router cost and accuracy. We refer to ICLR 2024 in this body "
+    "but discuss the model's experiments rather than listing references."
+)
+
+
+def test_author_year_reference_list_detected_without_bracketed_numbers():
+    role=classify_pdf_source_excerpt(AUTHOR_YEAR_BIBLIOGRAPHY,{"status":"verified","page":11})
+    assert role["classification"]=="probable_bibliography"
+    assert role["visible_numbered_bibliography_entries"]==0
+    assert role["visible_author_year_reference_leads"]>=4
+    assert role["author_year_distinct_years"]>=2
+    assert role["bibliography_publication_format_cues"]>=3
+    assert role["unclassified_excerpt_proves_factual_claim"] is False
+
+
+def test_author_year_nonreference_technical_prose_not_suppressed():
+    role=classify_pdf_source_excerpt(AUTHOR_YEAR_BODY,{"status":"verified","page":7})
+    assert role["classification"]=="unclassified_original_text"
+    assert role["visible_author_year_reference_leads"]<4
+
+
+def test_only_one_citation_year_does_not_reject_experiment():
+    prose="Results in 2025. Error rates improved. The paper references ICLR and CoRR. "
+    role=classify_pdf_source_excerpt(prose,{"status":"verified"})
+    assert role["classification"]=="unclassified_original_text"
+
+
+def test_author_year_references_with_no_publication_markers_left_unclassified():
+    text=(
+       "Alice. 2023. Exploratory Results.\n"
+       "Bob. 2017. Measured Experiments.\n"
+       "Carol. 2025. Data Processing.\n"
+       "Dan. 2016. Error Reporting.\n"
+    )
+    role=classify_pdf_source_excerpt(text,{"status":"verified"})
+    assert role["visible_author_year_reference_leads"]==4
+    assert role["classification"]=="unclassified_original_text"
+
+
+def test_author_year_navigation_preserves_chapter_results_and_original_source():
+    old=original(hit(AUTHOR_YEAR_BIBLIOGRAPHY,page=11),
+                 hit(AUTHOR_YEAR_BODY,page=7),hit(BODY,page=16))
+    prior=deepcopy(old)
+    default=role_annotated_publisher_result(
+        old,separate_probable_toc=False,requested_passages=2
+    )
+    assert [x["physical_PDF_page_validation"]["page"]
+            for x in default["source_excerpt_candidates"]]==[11,7]
+    separated=role_annotated_publisher_result(
+        old,separate_probable_toc=False,requested_passages=2,
+        separate_probable_references=True
+    )
+    assert [x["physical_PDF_page_validation"]["page"]
+            for x in separated["source_excerpt_candidates"]]==[7,16]
+    assert [x["physical_PDF_page_validation"]["page"]
+            for x in separated["possible_bibliography_navigation_excerpts_separate_from_source_passages"]]==[11]
+    assert separated["independently_physically_verified_publisher_PDF_pages"]==2
+    assert separated["probable_bibliography_navigation_page_occurrences_in_separate_group"]==1
+    assert separated["existing_source_identity"]=="do-not-rewrite"
+    assert old==prior
+
+
+def test_numbered_bibliography_and_pdf_contents_behavior_still_unchanged():
+    assert classify_pdf_source_excerpt(BIBLIOGRAPHY,{"status":"verified"})["classification"]=="probable_bibliography"
+    assert classify_pdf_source_excerpt(TOC,{"status":"verified"})["classification"]=="probable_table_of_contents"
+    assert classify_pdf_source_excerpt(BODY,{"status":"verified"})["classification"]=="unclassified_original_text"

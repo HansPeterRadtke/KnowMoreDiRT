@@ -154,7 +154,12 @@ def _source_passages(record: dict, derivative: str) -> list[dict]:
             legacy_upgrade = (
                 row in primary and archived_role == "unclassified_original_text"
                 and current_role == "probable_bibliography"
-                and "visible_numbered_bibliography_entries" not in role
+                # The first bibliography-role release supported numbered
+                # references only; the later author/year branch is a
+                # conservative annotation expansion. Allow old primary
+                # receipts lacking the newer author-year metric, never
+                # arbitrary role escalation or navigation forgery.
+                and "visible_author_year_reference_leads" not in role
             )
             if archived_role!=current_role and not legacy_upgrade:
                 raise ValueError("archived PDF table-of-contents role or bibliography role disagrees with source text")

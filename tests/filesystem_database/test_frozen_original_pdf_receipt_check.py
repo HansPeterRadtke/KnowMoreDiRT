@@ -412,6 +412,8 @@ def test_old_pre_bibliography_annotation_still_attested_without_new_role_claim(a
         if row["pdf_source_excerpt_role"]["classification"]=="probable_bibliography":
             row["pdf_source_excerpt_role"]["classification"]="unclassified_original_text"
             for key in ("visible_numbered_bibliography_entries",
+                        "visible_author_year_reference_leads",
+                        "author_year_distinct_years",
                         "bibliography_publication_format_cues",
                         "references_heading_in_excerpt",
                         "unclassified_excerpt_proves_factual_claim"):
@@ -435,3 +437,81 @@ def test_bibliography_reference_group_duplicate_source_excerpt_refused(approved)
     row["independently_physically_verified_publisher_PDF_pages"]+=1
     with pytest.raises(ValueError,match="duplicated in navigation groups"):
         check(f,receipt,verifier)
+
+
+def test_pre_author_year_navigation_annotation_legacy_receipt_can_revalidate(approved):
+    f,path,derived,_,_=approved
+    receipt,verifier=synthetic_bibliography_original_receipt(approved,separate=False)
+    source=receipt["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    # Simulate precisely an older numbered-bibliography-only annotation on
+    # publisher source text with four author/year reference leads.
+    first=source["source_excerpt_candidates"][0]
+    from file_system_catalog import pdf_source_navigation as nav
+    old_classifier=nav.classify_pdf_source_excerpt
+    oldrole=first["pdf_source_excerpt_role"]
+    oldrole["classification"]="unclassified_original_text"
+    oldrole.pop("visible_author_year_reference_leads",None)
+    oldrole.pop("author_year_distinct_years",None)
+    # Test the backwards-compatibility gate with an isolated synthetic
+    # current excerpt containing real author/year pattern; source and
+    # derivative SHA remain bound to the synthetic fixture.
+    original_body=derived.read_text()
+    new_body=original_body.replace(
+        "[11] A. Author, \"Overlap speech recognition,\" in Proc. Spoken Science, 2025, pp. 10-15.",
+        "A. Author. 2023. Overlap speech recognition in Proc. Spoken Science."
+    ).replace(
+        "[12] B. Writer, \"Overlap speech recognition,\" IEEE Journal, vol. 7, 2024.",
+        "B. Writer. 2024. Overlap speech recognition, IEEE Journal."
+    ).replace(
+        "[13] C. Author, \"Overlap speech recognition,\" arXiv preprint, 2024.",
+        "C. Author. 2025. Overlap speech recognition, arXiv preprint."
+    ).replace(
+        "[14] D. Writer, \"Overlap speech recognition,\" in Proc. Workshop, 2023.",
+        "D. Writer. 2016. Overlap speech recognition in Proc. Workshop."
+    )
+    # A historical receipt cannot simply be rebound to different source
+    # bytes. Instead generate a valid original reader result for that new
+    # fixture and then remove only fields from a previous classifier.
+    assert new_body != original_body
+    derived.write_text(new_body)
+    with sqlite3.connect(f.sm) as db:
+        db.execute("UPDATE originals SET derived_sha256=? WHERE source_path=?",
+                   (hashlib.sha256(derived.read_bytes()).hexdigest(),path))
+    fresh=search_large_original_source(
+        original_path=path,query="overlap speech recognition",
+        original_root=f.orig,derived_root=f.derived,
+        catalog=f.manifest,acquired_ledger=f.ledger,
+        source_map_db=f.sm,native_db=f.native,
+        top=2,snippet_characters=900,page_verifier=verifier,
+    )
+    annotated=role_annotated_publisher_result(
+        fresh,separate_probable_toc=False,requested_passages=2,
+        separate_probable_references=False,
+    )
+    classified=[q for q in annotated["source_excerpt_candidates"]
+                if q["pdf_source_excerpt_role"]["classification"]=="probable_bibliography"]
+    assert classified
+    for q in classified:
+        role=q["pdf_source_excerpt_role"]
+        role["classification"]="unclassified_original_text"
+        role.pop("visible_author_year_reference_leads",None)
+        role.pop("author_year_distinct_years",None)
+    changed={
+        "schema":"kmd.optin_broad_original_body_pdf_source_discovery.v1",
+        "independent_verified_current_originals":[
+            {"lexical_rank":1,"publisher_and_native_source_result":annotated}
+        ],
+        "verified_originals_count":1,
+        "separate_SQlite_databases_not_atomic_cross_store":True,
+        "separate_probable_references_requested":False,
+        "probable_bibliography_physical_pages_separately_retained":0,
+    }
+    assert check(f,changed,verifier)["current_attested_originals"]==1
+    # Current-vintage claims MUST NOT forge a legacy downgrade.
+    newest=copy.deepcopy(changed)
+    fake=newest["independent_verified_current_originals"][0]["publisher_and_native_source_result"]
+    for q in fake["source_excerpt_candidates"]:
+        if q["pdf_source_excerpt_role"]["classification"]=="unclassified_original_text":
+            q["pdf_source_excerpt_role"]["visible_author_year_reference_leads"]=0
+    with pytest.raises(ValueError,match="bibliography role disagrees"):
+        check(f,newest,verifier)

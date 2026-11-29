@@ -27,8 +27,15 @@ _BIB_ENTRY = re.compile(
     r"(?:[A-Z][a-zA-Z-]+[ \t]+)?[A-Z](?:\.[ \t]*|[a-z]{2,})"
 )
 _BIB_CUE = re.compile(
-    r"(?i)(?:\barxiv\b|\bieee\b|\bacm\b|\bproc\.|"
+    r"(?i)(?:\barxiv\b|\bCoRR\b|\bICLR\b|\bieee\b|\bacm\b|\bproc\.|"
     r"\bproceedings\b|\bconference\b|\bjournal\b|\bdoi:|\bvol\.|\bpp\.)"
+)
+# Author-year citation lists in scholarly PDF columns often have no
+# [numbered] entries and no visible References heading in a cropped
+# excerpt. Repeated '2025. Title...' structures plus venue cues are
+# a second conservative signal, never a claim about factual correctness.
+_AUTHOR_YEAR_REFERENCE_LEAD = re.compile(
+    r"(?<!\w)((?:19|20)[0-9]{2})[a-z]?\.[ \t]+(?=[A-Z])"
 )
 _REFERENCE_HEADING = re.compile(
     r"(?im)^\s*(?:[0-9]+\.[ \t]*)?(?:references|bibliography|works cited)\s*$"
@@ -54,13 +61,16 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     probable = leader_count >= 3 or (has_heading and leader_count >= 2)
     reference_entries = len(_BIB_ENTRY.findall(excerpt))
     reference_cues = len(_BIB_CUE.findall(excerpt))
+    author_years = _AUTHOR_YEAR_REFERENCE_LEAD.findall(excerpt)
     reference_heading = bool(_REFERENCE_HEADING.search(excerpt))
     # Require at least three new numbered author entries in the excerpt
     # plus publication-format cues; this intentionally leaves mixed pages
     # and ambiguous bibliographies unlabeled rather than suppressing prose.
     probable_reference = (
-        reference_cues >= 2 and
-        (reference_entries >= 3 or (reference_heading and reference_entries >= 2))
+        (reference_cues >= 2 and
+         (reference_entries >= 3 or (reference_heading and reference_entries >= 2)))
+        or (reference_cues >= 3 and len(author_years) >= 4
+            and len(set(author_years)) >= 2)
     )
     classification = (
         _ROLE if probable else
@@ -69,6 +79,8 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     return {
         "classification": classification,
         "visible_numbered_bibliography_entries": reference_entries,
+        "visible_author_year_reference_leads": len(author_years),
+        "author_year_distinct_years": len(set(author_years)),
         "bibliography_publication_format_cues": reference_cues,
         "references_heading_in_excerpt": reference_heading,
         "visible_dotted_leader_page_reference_lines": leader_count,

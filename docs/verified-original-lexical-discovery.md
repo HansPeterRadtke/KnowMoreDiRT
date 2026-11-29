@@ -481,3 +481,49 @@ evidence; a forged role or changed original fails closed. Neither the
 original work nor the private source excerpts are committed to Git.
 This is not an atomic shared source generation, OCR replacement, model
 inference, complete library index, or scientific conclusion validation.
+
+
+### Author-year reference lists in publisher PDF pages
+
+Some **original scholarly books and papers** use author-year bibliographies
+rather than bracket-numbered reference lists. A search can therefore match
+real source words in a bibliography page ahead of the author's own
+experiments. The opt-in bibliography safeguard now additionally recognizes
+**at least four** author-year title leads such as a four-digit year,
+optional lowercase suffix, period, then an uppercase title lead, from
+**at least two distinct years**, combined with **at least three**
+publication-venue format cues (for example ICLR, CoRR, Proc., IEEE,
+or arXiv). It still requires the independent original-PDF SHA, current
+source-map/native revision checks and physical publisher-page verification.
+
+In the approved 2026 ACL paper *RAG-on-a-Diet: A Reinforcement Learning-Based
+Dynamic Resource Optimization Framework for RAG*, the frozen original search
+selected physical PDF pages **eleven, seven and sixteen**. Page eleven
+contained author-year references, while pages seven and sixteen contained
+actual model latency/ablation and numerical comparison text. Under optional
+bibliography separation, the same approved original retained **pages seven
+and sixteen** in the ordinary passage group and **page eleven** in the
+separate navigation group. A fresh independent later receipt verification
+rehashed both current original and derivative source bytes, checked the
+canonical native FileDB ID and revalidated all three physical original-page
+text proofs. The previous source receipt remained unchanged.
+
+A **predeclared six-page owner-private role set** (this ACL paper plus
+the earlier ISCA overlap-speech paper) and adversarial synthetic cases
+verify that mixed acknowledgements, actual result tables, in-prose bracket
+citations, and source text with too few author-year leads are not
+misclassified in the tested samples. Prior numbered-reference and
+table-of-contents patterns keep their earlier classifications. Old private
+receipts genuinely predating the author-year rule, with earlier
+`unclassified_original_text` annotations, can still be revalidated if their
+exact original and page proofs remain current; the older role is **not**
+retrospectively described as an original author-year finding. A newly
+forged role annotation with current-vintage author-year fields is refused.
+
+An explicit `--separate-probable-references` selection is still mandatory
+to move anything out of the primary passage group. The default search
+returns its old passage order, and an unfamiliar or mixed citation style
+remains unclassified. A verified physical page is not a verified
+interpretation of a scientific result. These small preselected examples
+do **not** establish corpus-wide false-positive rates, semantic answer
+accuracy, improved global rank or equal-budget top-k accuracy.
