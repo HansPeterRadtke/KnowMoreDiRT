@@ -666,3 +666,59 @@ writer can lock the native database, particularly during long global
 foreign-key scans. A failed read cannot be counted as completed database
 integrity verification. Do not change the live journaling mode or stop
 resident workers merely to force this optional search.
+
+### Source-verified publisher PDF pages for one approved catalog-only original
+
+The **raspi_verified_dual_original_navigation.py** command normally returns
+two independent document lists: native original **source-passage ranking**
+and approved **title catalog ranking**. An approved title can recover the
+right original when the native first five miss it, but a metadata-only
+document is not an original quotation or physical publisher PDF page.
+
+The opt-in **--catalog-only-pdf-pages 1** flag adds one source-evidence
+stage only when the top-ranked approved-catalog **PDF** is absent from
+native passage candidates, has approved acquisition rights, and its
+extracted publisher source is current. It verifies up to three passages
+from that exact paper with original and extracted SHA, current native
+FileDB ID, and actual original publisher PDF page checks. Up to two
+primary publisher source passages are retained, while probable
+bibliography passages remain separately identified, never discarded.
+
+This opt-in source proof never promotes a metadata title into native
+semantic rank, changes the existing catalog rank or decides factual
+answer truth. Every selected native original and its exact source
+passages are independently rehashed again **after** this additional
+original PDF scan to detect concurrent source revisions. A source ID
+change or failed publisher PDF page proof fails closed, without creating
+a partial private citation. Original files and source workers are
+unmodified.
+
+The default flag value is zero, retaining the existing fast behavior
+and requiring neither an extra PDF search nor a second full native
+source revision check. Opt-in can consume substantial CPU, RAM and
+original-file reads; register a normal approved resource-broker job
+before invoking the CLI. A metadata-only hit for a lower-ranked
+catalog original, an unreadable PDF, or an already native-ranked
+original is not automatically scanned. No downloads, OCR, new vectors,
+permanent databases, or journal-mode changes are authorized.
+
+After the required owner resource-broker admission, use a new private
+evidence output path, for example:
+
+~~~bash
+PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  /data/var/knowmoredirt/semantic-venv/bin/python -B \
+  scripts/raspi_verified_dual_original_navigation.py \
+  --query 'Which robotics method retrieves fine-grained contact part priors and affordance related distributions to synthesize dexterous grasps for unseen object categories?' \
+  --top 5 --catalog-only-pdf-pages 1 \
+  --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_PRIVATE_APPROVED_ORIGINAL_SOURCE_PAGES.json
+~~~
+
+The original native and title navigation lists still lack physical
+PDF citation proof by themselves; only the separately source-reverified
+original passage has it. A verified PDF page is not evidence of a
+scientifically true statement, a deployed robot, or complete global
+retrieval recall. A deliberately false statement may retrieve the
+original paper that refutes it. Do not claim cross-database atomic
+source generation across the native FileDB and SQLite source-map.
+Ordinary file and grep search remain usable.
