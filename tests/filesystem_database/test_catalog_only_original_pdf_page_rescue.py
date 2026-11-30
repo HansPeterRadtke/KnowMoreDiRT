@@ -232,3 +232,49 @@ def test_invalid_source_budget_or_requested_count_fails_before_read():
             source_map_db=Path('/safe/source'),native_db=Path('/safe/native'),
             original_reader=reader)
     reader.assert_not_called()
+
+
+def _explicit_catalog_rank(source,rank,reader):
+    return rescue_catalog_only_pdf_page_evidence(
+        source,query=QUERY,max_original_mib=96,selected_limit=1,
+        catalog_original_rank=rank,
+        original_root=Path('/private/approved-originals'),
+        derived_root=Path('/private/current-derived'),
+        catalog=Path('/private/original-catalog.json'),
+        acquired_ledger=Path('/private/current-approval.json'),
+        source_map_db=Path('/private/source-map.sqlite3'),
+        native_db=Path('/private/native-fdb.sqlite3'),
+        original_reader=reader)
+
+
+def test_explicit_approved_catalog_fourth_original_source_can_gain_publisher_pdf_pages():
+    source=combined(metadata_rank=4)
+    original_copy=deepcopy(source)
+    reader=Mock(return_value=original())
+    result=_explicit_catalog_rank(source,4,reader)
+    reader.assert_called_once()
+    assert source==original_copy
+    assert len(result['source_verified_catalog_only_pdf_pages'])==1
+    recovered=result['source_verified_catalog_only_pdf_pages'][0]
+    assert recovered['approved_metadata_document_rank']==4
+    assert recovered['native_semantic_rank_not_promoted'] is True
+    assert recovered['publisher_PDF_method_pages_verified']==[1,4]
+    assert result['selected_explicit_approved_catalog_original_rank']==4
+    assert result['approved_original_metadata_rank_never_promoted_to_native_source_rank']
+
+
+def test_even_explicit_catalog_rank_four_not_scanned_if_source_already_native_ranked():
+    source=combined(native_rank=1,metadata_rank=4)
+    reader=Mock(return_value=original())
+    result=_explicit_catalog_rank(source,4,reader)
+    reader.assert_not_called()
+    assert result['source_verified_catalog_only_pdf_pages']==[]
+    assert result['catalog_only_pdf_sources_considered']==0
+
+
+@pytest.mark.parametrize('rank',[0,11,True,'4',4.0])
+def test_invalid_selected_approved_catalog_original_rank_fails_before_publisher_PDF_reader(rank):
+    reader=Mock(return_value=original())
+    with pytest.raises(ValueError,match='rank|budget'):
+        _explicit_catalog_rank(combined(metadata_rank=4),rank,reader)
+    reader.assert_not_called()

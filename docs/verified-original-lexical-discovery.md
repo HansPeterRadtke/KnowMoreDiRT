@@ -676,13 +676,20 @@ right original when the native first five miss it, but a metadata-only
 document is not an original quotation or physical publisher PDF page.
 
 The opt-in **--catalog-only-pdf-pages 1** flag adds one source-evidence
-stage only when the top-ranked approved-catalog **PDF** is absent from
-native passage candidates, has approved acquisition rights, and its
-extracted publisher source is current. It verifies up to three passages
-from that exact paper with original and extracted SHA, current native
-FileDB ID, and actual original publisher PDF page checks. Up to two
-primary publisher source passages are retained, while probable
-bibliography passages remain separately identified, never discarded.
+stage when the chosen approved-catalog **PDF** is absent from native
+passage candidates, has approved acquisition rights, and its extracted
+publisher source is current. The default examines only approved title
+**rank one**. If the user first inspects the current independent
+catalog results and chooses a different recorded title, the new explicit
+**--catalog-only-pdf-rank N** flag selects exactly that catalog rank,
+from one through the existing **--top** limit. Rank two or later is
+invalid without **--catalog-only-pdf-pages 1**. It never silently
+scans lower-ranked papers or takes one from a different edition.
+It verifies up to three passages from the selected paper with original
+and extracted SHA, current native FileDB ID, and actual original
+publisher PDF page checks. Up to two primary publisher source passages
+are retained, while probable bibliography passages remain separately
+identified, never discarded.
 
 This opt-in source proof never promotes a metadata title into native
 semantic rank, changes the existing catalog rank or decides factual
@@ -697,9 +704,11 @@ The default flag value is zero, retaining the existing fast behavior
 and requiring neither an extra PDF search nor a second full native
 source revision check. Opt-in can consume substantial CPU, RAM and
 original-file reads; register a normal approved resource-broker job
-before invoking the CLI. A metadata-only hit for a lower-ranked
-catalog original, an unreadable PDF, or an already native-ranked
-original is not automatically scanned. No downloads, OCR, new vectors,
+before invoking the CLI. A lower-ranked approved-catalog paper is
+scanned only after the user explicitly selects its current catalog
+rank; an unreadable PDF, unapproved original, or already native-ranked
+paper is never automatically scanned. A wrong selected rank returns
+no citation rather than guessing. No downloads, OCR, new vectors,
 permanent databases, or journal-mode changes are authorized.
 
 After the required owner resource-broker admission, use a new private
@@ -713,6 +722,41 @@ PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
   --top 5 --catalog-only-pdf-pages 1 \
   --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_PRIVATE_APPROVED_ORIGINAL_SOURCE_PAGES.json
 ~~~
+
+If an original publisher research paper is rank four in the approved
+title channel but missing from the native first five, inspect that
+catalog source identity and run the **same frozen question** with:
+
+~~~text
+--top 5 --catalog-only-pdf-pages 1 --catalog-only-pdf-rank 4
+~~~
+
+This is a requested single-document citation lookup, not an automatic
+promotion of the fourth title to first rank. The retrieved original SHA,
+derived SHA, unique native FileDB ID, physical PDF page and all displayed
+native chunk revisions are revalidated before any result is saved.
+
+An original can also be absent from both the native and approved-title
+top five. Before concluding that no source exists, consider the
+separate **raspi_paired_original_discovery.py --include-source-firstunit**
+operator with its own broker admission. Its third, ephemeral source-
+first-unit channel searches original-extracted opening passages from
+already approved publisher originals and keeps the native, generated-
+summary lexical, and original-first-unit candidate ranks independent.
+It is not a global answer truth detector. A source-first-unit excerpt
+is an extracted-original text candidate, not automatically an original
+physical PDF page quote. Opt-in physical page verification may be
+requested separately within its strict budget. The source-original
+SHA, current derivative and native identity are still checked.
+
+For a source-known question about social reasoning in video generation,
+native passage top five and approved title top five omitted the
+original **SVBench**, whereas the pre-existing, independently
+source-verified original-first-unit channel found it at rank one. The
+same-query broad PDF-body reader did not produce usable verified evidence
+in that run and was not replayed. This selected source-known example
+shows complementary coverage, not random heldout recall accuracy,
+automatic source refutation, or equivalent query budgets.
 
 The original native and title navigation lists still lack physical
 PDF citation proof by themselves; only the separately source-reverified

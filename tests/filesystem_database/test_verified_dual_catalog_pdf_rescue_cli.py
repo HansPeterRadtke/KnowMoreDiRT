@@ -193,3 +193,64 @@ def test_unverified_final_original_missing_cannot_create_private_page_receipt(tm
         with pytest.raises(ValueError,match='final original'):
             app.main()
     assert not target.exists()
+
+
+def test_explicit_rank_four_source_page_recovery_carries_through_double_native_source_rehash():
+    source=accepted()
+    source['unique_originals_native_first_then_catalog_fallback_not_fused_relevance'][0]['metadata_document_rank']=4
+    rehash=Mock(side_effect=lambda combined,**kw: {
+        **combined,'all_displayed_originals_final_rehashed_after_both_channels':True,
+        'all_selected_native_chunk_spans_rehashed_again_after_both_channels':True})
+    evidence4={**evidence(),'approved_metadata_document_rank':4}
+    chosen=Mock(side_effect=lambda combined,**kw: {
+        **combined,'source_verified_catalog_only_pdf_pages':[evidence4]})
+    model=types.ModuleType('knowledge_library_semantic_query')
+    model.search=lambda *args,**kwargs:{'query':args[0]}
+    with (patch.dict(sys.modules,{'knowledge_library_semantic_query':model}),
+          patch.object(app,'search_original_catalog',return_value={'query':QUERY}),
+          patch.object(app,'combine_verified_navigation',return_value=deepcopy(source)),
+          patch.object(app,'final_rehash_selected_originals',rehash),
+          patch.object(app,'rescue_catalog_only_pdf_page_evidence',chosen)):
+        result=app.navigation_query(query=QUERY,top=5,path_prefix=None,
+              max_original_mib=96,catalog_only_pdf_pages=1,catalog_only_pdf_rank=4)
+    assert rehash.call_count==2
+    chosen.assert_called_once()
+    assert chosen.call_args.kwargs['catalog_original_rank']==4
+    assert result['source_verified_catalog_only_pdf_pages'][0]['approved_metadata_document_rank']==4
+    assert result['optional_original_pdf_source_evidence_all_native_candidates_final_rechecked']
+    assert result['unique_originals_native_first_then_catalog_fallback_not_fused_relevance']==source[
+        'unique_originals_native_first_then_catalog_fallback_not_fused_relevance']
+
+
+@pytest.mark.parametrize('top,pages,rank',[(5,0,4),(5,1,6),(5,1,0),(5,1,True)])
+def test_unapproved_rank_selection_or_unsupported_catalog_budget_rejected_before_model(
+        top,pages,rank):
+    model=types.ModuleType('knowledge_library_semantic_query')
+    fake=Mock()
+    model.search=fake
+    with patch.dict(sys.modules,{'knowledge_library_semantic_query':model}):
+        with pytest.raises(ValueError,match='unbounded|rank'):
+            app.navigation_query(query=QUERY,top=top,path_prefix=None,max_original_mib=96,
+                 catalog_only_pdf_pages=pages,catalog_only_pdf_rank=rank)
+    fake.assert_not_called()
+
+
+def test_CLI_explicit_fourth_approved_title_selection_is_not_a_new_semantic_rank(tmp_path):
+    target=tmp_path/'source.json'
+    recovered={**evidence(),'approved_metadata_document_rank':4}
+    result={**accepted(),'source_verified_catalog_only_pdf_pages':[recovered],
+        'optional_original_pdf_source_evidence_all_native_candidates_final_rechecked':True,
+        'optional_PDF_page_locations_are_not_scientific_claim_entailment':True}
+    args=['app','--query',QUERY,'--top','5','--catalog-only-pdf-pages','1',
+          '--catalog-only-pdf-rank','4','--output',str(target)]
+    with (patch.object(sys,'argv',args),
+          patch.object(app,'navigation_query',return_value=result) as nav,
+          patch.object(app,'safe_private_result_path',return_value=target),
+          patch('sys.stdout',new_callable=io.StringIO)):
+        app.main()
+    assert target.is_file()
+    assert target.stat().st_mode&0o077==0
+    payload=json.loads(target.read_bytes())
+    assert payload['source_verified_catalog_only_pdf_pages'][0]['approved_metadata_document_rank']==4
+    assert payload['no_factual_answer_or_physical_page_citation_established'] is True
+    assert nav.call_args.kwargs['catalog_only_pdf_rank']==4

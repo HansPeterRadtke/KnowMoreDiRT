@@ -118,6 +118,7 @@ def rescue_catalog_only_pdf_page_evidence(
     catalog: Path, acquired_ledger: Path,
     source_map_db: Path, native_db: Path,
     original_reader: Callable | None = None,
+    catalog_original_rank: int = 1,
 ) -> dict:
     """Locate actual original PDF pages of one metadata-only recovered source.
 
@@ -129,9 +130,11 @@ def rescue_catalog_only_pdf_page_evidence(
     the paper *refuting* it: no entailment judgement is attempted.
     """
     if (type(selected_limit) is not int or not 0 <= selected_limit <= _MAX_PDF_SOURCE_RESCUES
+            or type(catalog_original_rank) is not int or not 1 <= catalog_original_rank <= 10
+            or (not selected_limit and catalog_original_rank != 1)
             or type(max_original_mib) is not int or not 1 <= max_original_mib <= 256
             or not isinstance(query, str) or not 3 <= len(query) <= 600):
-        raise ValueError('invalid bounded catalog-only original PDF source rescue budget')
+        raise ValueError('invalid bounded catalog-only original PDF source rescue rank or budget')
     if (not isinstance(combined, dict)
             or combined.get('schema') !=
                 'kmd.optional_verified_source_and_catalog_parallel_navigation.v1'
@@ -153,15 +156,17 @@ def rescue_catalog_only_pdf_page_evidence(
         from .large_original_source_lookup import search_large_original_source
         original_reader = search_large_original_source
 
-    # Only the already source-verified TOP-RANKED approved catalog original
-    # can be rescued when native top sources miss it. A weaker second-ranked
-    # metadata hit is not permission to browse an unrelated publisher PDF.
+    # The default uses only rank one. A *lower-ranked* approved catalog
+    # original must be explicitly selected by its recorded metadata rank
+    # after examining the independent approved-title results. Never walk
+    # other unselected source titles, never promote a title into native
+    # semantic rank, and never silently query a different edition.
     # An extracted title without source text or an already-native document
     # is NEVER an extra publisher source search.
     candidates = sorted(
         (x for x in population
          if x['native_passage_rank'] is None
-         and x['metadata_document_rank'] == 1
+         and x['metadata_document_rank'] == catalog_original_rank
          and x['source_text_available'] is True
          and x['original_path'].casefold().endswith('.pdf')),
         key=lambda x:x['metadata_document_rank'])
@@ -215,6 +220,8 @@ def rescue_catalog_only_pdf_page_evidence(
         'source_verified_catalog_only_pdf_pages':selected,
         'catalog_only_pdf_sources_considered':scanned,
         'catalog_only_pdf_source_pages_not_found':missing_pages,
+        'selected_explicit_approved_catalog_original_rank':catalog_original_rank,
+        'approved_original_metadata_rank_never_promoted_to_native_source_rank':True,
         'source_proof_from_existing_catalog_only_no_new_original_download_or_embedding':True,
         'catalog_fallback_metadata_rank_and_native_source_rank_remain_separate':True,
         'source_PDF_page_location_is_not_an_answer_or_claim_entailment':True,

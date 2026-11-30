@@ -41,11 +41,15 @@ DERIVED=KMD/'semantic/text'
 
 def navigation_query(*, query: str, top: int, path_prefix: str | None,
                      max_original_mib: int,
-                     catalog_only_pdf_pages: int = 0) -> dict:
+                     catalog_only_pdf_pages: int = 0,
+                     catalog_only_pdf_rank: int = 1) -> dict:
     if (not isinstance(query,str) or not 3<=len(query)<=600
             or type(top) is not int or not 1<=top<=10
             or type(catalog_only_pdf_pages) is not int
             or not 0<=catalog_only_pdf_pages<=1
+            or type(catalog_only_pdf_rank) is not int
+            or not 1<=catalog_only_pdf_rank<=top
+            or (catalog_only_pdf_rank!=1 and catalog_only_pdf_pages!=1)
             or type(max_original_mib) is not int or not 1<=max_original_mib<=256):
         raise ValueError('unbounded source navigation query')
     scope=validate_literal_source_directory_prefix(path_prefix)
@@ -76,6 +80,7 @@ def navigation_query(*, query: str, top: int, path_prefix: str | None,
         # physical PDF page text both before and after the excerpt search.
         verified=rescue_catalog_only_pdf_page_evidence(
             verified,query=query,selected_limit=catalog_only_pdf_pages,
+            catalog_original_rank=catalog_only_pdf_rank,
             max_original_mib=max_original_mib,
             original_root=SOURCE,derived_root=DERIVED,
             catalog=CATALOG,acquired_ledger=LEDGER,
@@ -118,7 +123,9 @@ def main() -> None:
     parser.add_argument('--max-original-mib',type=int,default=96,
                         help='Bound each final streamed publisher SHA; default 96 MiB, maximum 256')
     parser.add_argument('--catalog-only-pdf-pages',type=int,default=0,choices=(0,1),
-                        help='Opt-in: after approved catalog rescues a PDF missed by native passages, inspect one recovered original for up to two SHA-verified source passages with actual physical publisher PDF page proof. Rehash all selected native originals once more after source-page lookup. No answer or ranking promotion; requires broker CPU admission.')
+                        help='Opt-in: inspect one source-verified approved-catalog PDF missing from native passages. Rehash all original and native candidates after physical publisher page proof. No rank or factual answer promotion; requires broker CPU admission.')
+    parser.add_argument('--catalog-only-pdf-rank',type=int,default=1,
+                        help='Explicit approved catalog document rank to inspect, between one and --top. Default rank one. Rank two or later requires --catalog-only-pdf-pages 1 and never scans any other catalog hit or promotes it to native rank.')
     parser.add_argument('--output',type=Path,required=True,
                         help='New source-audit private JSON; never overwrites an existing file')
     args=parser.parse_args()
@@ -128,7 +135,8 @@ def main() -> None:
     result=navigation_query(query=args.query,top=args.top,
                             path_prefix=args.path_prefix,
                             max_original_mib=args.max_original_mib,
-                            catalog_only_pdf_pages=args.catalog_only_pdf_pages)
+                            catalog_only_pdf_pages=args.catalog_only_pdf_pages,
+                            catalog_only_pdf_rank=args.catalog_only_pdf_rank)
     if (result['all_displayed_originals_final_rehashed_after_both_channels'] is not True
             or result.get('all_selected_native_chunk_spans_rehashed_again_after_both_channels') is not True):
         raise ValueError('final original source revision and native passage bytes check failed')
