@@ -414,3 +414,61 @@ def test_repeated_year_format_with_same_publisher_venue_not_author_evidence():
     assert classify_pdf_source_excerpt(
         body,{"status":"verified"}
     )["classification"]=="unclassified_original_text"
+
+# Counterexample discovered in a different, current 2026 publisher original:
+# two-column numbered scholarly references can expose four correctly formed
+# author entries and multiple years but only one venue marker in a short
+# 900-character excerpt. Preserve the real excerpt in private acceptance, not
+# Git. The following is synthetic, including all names and claims.
+SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE = (
+    "[36] Jacky Taylor, David Sutton, Robot trajectory monitoring, 2025.\n"
+    "[23] Jianlan Reed and James Clarke, Robot learning and policies, 2024.\n"
+    "[24] Huihan White, Lance Brown, Reliable visual verification, 2026.\n"
+    "[37] Yilin Black and Anqi Miller, Efficient autonomous models, arXiv preprint, 2026.\n"
+)
+
+
+def test_four_numbered_references_one_venue_multiple_years_classify_probable_bibliography():
+    role = classify_pdf_source_excerpt(
+        SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE,
+        {'status': 'verified', 'page': 11}
+    )
+    assert role['visible_numbered_bibliography_entries'] == 4
+    assert role['bibliography_publication_format_cues'] == 1
+    assert role['classification'] == 'probable_bibliography'
+    assert role['publisher_intent_independently_inferred'] is False
+    assert role['non_toc_excerpt_proves_factual_claim'] is False
+
+
+def test_four_author_entries_without_multiple_years_not_rejected_as_bibliography():
+    one_year=SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE.replace('2024', '2025').replace('2026','2025')
+    role=classify_pdf_source_excerpt(one_year,{'status':'verified','page':11})
+    assert role['classification']=='unclassified_original_text'
+
+
+def test_four_citation_like_entries_without_consecutive_reference_indices_not_rejected():
+    scattered=(SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE
+               .replace('[23]', '[5]').replace('[24]', '[14]').replace('[37]', '[64]'))
+    role=classify_pdf_source_excerpt(scattered,{'status':'verified','page':11})
+    assert role['classification']=='unclassified_original_text'
+
+
+def test_four_author_entries_without_publication_marker_not_rejected():
+    one_cue_removed=SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE.replace('arXiv preprint','technical note')
+    role=classify_pdf_source_excerpt(one_cue_removed,{'status':'verified','page':11})
+    assert role['classification']=='unclassified_original_text'
+
+
+def test_sparse_bibliography_optin_navigation_preserves_two_body_pages_and_location():
+    old=original(hit(SPARSE_TWO_COLUMN_BIBLIOGRAPHY_ONE_CUE,page=11),
+                 hit(BODY,page=2),hit('A method figure and experiments on our source.',page=1))
+    before=deepcopy(old)
+    result=role_annotated_publisher_result(
+        old,separate_probable_toc=False,separate_probable_references=True,
+        requested_passages=2)
+    assert [x['physical_PDF_page_validation']['page'] for x in result['source_excerpt_candidates']]==[2,1]
+    assert [x['physical_PDF_page_validation']['page'] for x in result['possible_bibliography_navigation_excerpts_separate_from_source_passages']]==[11]
+    assert result['probable_bibliography_navigation_page_occurrences_in_separate_group']==1
+    assert result['independently_physically_verified_publisher_PDF_pages']==2
+    assert result['pre_role_candidate_count']==3
+    assert old==before

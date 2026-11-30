@@ -51,7 +51,7 @@ _REFERENCE_ROLE = "probable_bibliography"
 
 
 def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
-    """Mark a probable TOC without ever upgrading an excerpt to a fact.
+    """Mark probable TOC or reference layout without source-truth upgrade.
 
     The physical-PDF-page validator result must remain attached unchanged.
     A role inferred from PDF-extracted text is not separately attested
@@ -64,8 +64,21 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     leader_count = len(_DOTTED_PAGE.findall(excerpt))
     has_heading = bool(_CONTENTS_HEADING.search(excerpt))
     probable = leader_count >= 3 or (has_heading and leader_count >= 2)
-    reference_entries = len(_BIB_ENTRY.findall(excerpt))
+    reference_indices = []
+    for match in _BIB_ENTRY.finditer(excerpt):
+        # Count only author-shaped *entries* already recognized by _BIB_ENTRY,
+        # never arbitrary in-text bracketed citations.
+        index = re.search(r"\[([1-9][0-9]{0,2})\]", match.group())
+        if index is not None:
+            reference_indices.append(int(index.group(1)))
+    reference_entries = len(reference_indices)
     reference_cues = len(_BIB_CUE.findall(excerpt))
+    years = set(re.findall(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])", excerpt))
+    ordered_entries = sorted(set(reference_indices))
+    consecutive_reference_index_pairs = sum(
+        end == start + 1
+        for start, end in zip(ordered_entries, ordered_entries[1:])
+    )
     author_year_leads = _AUTHOR_YEAR_REFERENCE_LEAD.findall(excerpt)
     author_years = [year for _,year in author_year_leads]
     distinct_cased_surnames = {
@@ -76,12 +89,23 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     # Require at least three new numbered author entries in the excerpt
     # plus publication-format cues; this intentionally leaves mixed pages
     # and ambiguous bibliographies unlabeled rather than suppressing prose.
+    # Real two-column publisher reference pages can interleave bibliography
+    # indices and show only one publication cue within a short 900-char
+    # excerpt. Four author-shaped entries, two different publication years,
+    # one venue marker and at least one consecutive entry-number pair
+    # together are a conservative *navigation hint* for that case.
+    # Weak clues alone must not hide a research paragraph.
+    sparse_numbered_bibliography = (
+        reference_entries >= 4 and reference_cues >= 1
+        and len(years) >= 2 and consecutive_reference_index_pairs >= 1
+    )
     probable_reference = (
         (reference_cues >= 2 and
          (reference_entries >= 3 or (reference_heading and reference_entries >= 2)))
         or (reference_cues >= 3 and len(author_years) >= 4
             and len(set(author_years)) >= 2
             and len(distinct_cased_surnames) >= 3)
+        or sparse_numbered_bibliography
     )
     classification = (
         _ROLE if probable else
@@ -90,6 +114,9 @@ def classify_pdf_source_excerpt(excerpt: str, page_proof: dict) -> dict:
     return {
         "classification": classification,
         "visible_numbered_bibliography_entries": reference_entries,
+        "distinct_publication_years_in_excerpt": len(years),
+        "consecutive_numbered_reference_index_pairs": consecutive_reference_index_pairs,
+        "sparse_publication_cue_four_numbered_entries_heuristic": sparse_numbered_bibliography,
         "visible_author_year_reference_leads": len(author_years),
         "author_year_distinct_years": len(set(author_years)),
         "distinct_proper_name_reference_leads": len(distinct_cased_surnames),

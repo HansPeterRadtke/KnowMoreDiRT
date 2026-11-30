@@ -424,6 +424,14 @@ by themselves qualify. The heuristic may miss unusual references and a
 mixed references/body page deliberately remains unclassified. An
 unclassified passage is **not** considered a verified factual answer.
 
+Additional conservative detection covers interleaved numbered
+bibliographies in two-column PDF layout with only one publication-format
+cue in a short excerpt. It requires at least four author-shaped numbered
+entries, at least two distinct publication years and at least one
+consecutive pair of reference indices. These combined clues are only a
+probable-reference navigation hint, never certain author intent. In-text
+bracketed citations by themselves do not qualify.
+
 The **default** source discovery retains the same original ranking, passage
 order, original SHA, native FileDB identity and independently checked
 physical PDF pages. It adds a clearly qualified reference-navigation
@@ -482,6 +490,55 @@ original work nor the private source excerpts are committed to Git.
 This is not an atomic shared source generation, OCR replacement, model
 inference, complete library index, or scientific conclusion validation.
 
+
+### One approved large PDF: separate references and contents navigation
+
+The separate single-original approved original PDF source search,
+scripts/raspi_large_original_pdf_source_search.py, now offers explicit
+opt-in flags --separate-probable-references and --separate-probable-toc.
+Neither changes the default source document, original-passage ranking,
+publisher bytes, extracted units, acquisition rights, source-map revision,
+native FileDB source identity, or original PDF page verification.
+
+Opt-in requests one to three *primary* original passages. The reader may
+check one additional independently publisher-verified candidate per
+enabled navigation group, with no more than five overall. Bibliography
+and contents pages are retained in separately identified navigation
+groups with their exact verified PDF page proofs, rather than discarded
+or falsely reclassified as scientific method evidence. Default --top one
+through five remains completely unchanged; opt-in with --top above
+three or excessive source excerpts refuses before searching. The
+comparison has an increased source-selection budget when filtering,
+so it is not evidence of same-budget top-two retrieval superiority.
+
+In a current-approved RSS 2026 original, Visual Verification Enables
+Inference-time Steering and Autonomous Policy Improvement, the
+predeclared original-source query returned physical publisher PDF pages
+eleven, two and one. Page eleven contains multiple interleaved
+bibliography entries. Opt-in navigation retained pages two and one
+as normal passages, while preserving the original reference page
+eleven as a separate, physically verified bibliography source.
+An independent current 2026 3D original, CUPID: Generative 3D
+Reconstruction via Joint Object and Pose Modeling, remained on
+method-related publisher pages one and eight and had no bibliography
+page wrongly separated. Complete approved original and derivative
+SHA, acquisition receipts, source-map and unique native FileDB IDs
+were rechecked, and synthetic negative tests verified the retained
+source and page identities. These are two deliberately selected
+source-known examples, not general factual-answer accuracy or a
+blind corpus benchmark.
+
+After registering an approved local broker CPU job and its exact
+owner lease, run a new *private* one-shot source search, for example:
+
+    PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /data/var/knowmoredirt/semantic-venv/bin/python -B scripts/raspi_large_original_pdf_source_search.py --original-path robotics/rss-2026-official-peer-reviewed-papers/p079.pdf --query "How can visual verification steer decisions during inference and improve autonomous robot policies?" --top 2 --separate-probable-references --output /data/var/knowmoredirt/knowledge-library/search-audit/NEW_UNIQUE_PRIVATE_SOURCE_ROLE.json
+
+The inner command does not obtain resource-broker admission by itself.
+Never overwrite a prior private source receipt. An original PDF page
+location is not an independent proof of a scientific claim, and a
+probable-reference label is not guaranteed to capture every unusual
+bibliography. A native SQLite lock under live source indexing must be
+recorded as unverified, not bypassed by stopping a resident worker.
 
 ### Author-year reference lists in publisher PDF pages
 
