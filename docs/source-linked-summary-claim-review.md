@@ -295,3 +295,15 @@ be silently converted to automatic true/false classifications or rewritten
 summary vectors. A verified incorrect summary is **not yet corrected in the
 live index**; any replacement must go through a separate versioned, safely
 quiesced current-source summarization and vector update pipeline.
+
+### Production library model access
+
+The Raspi recursive summary workers explicitly require their enrolled
+Knowledge Library project's shared Thor Q4 booking. Their systemd units set
+`KMD_LIBRARY_Q4_BOOKED=1`; the transport accepts only the configured Q4
+endpoint and permitted routes, reads the private current-generation
+credential maintained by the Infra control-only service, and refuses stale
+or wrong-project credentials, redirects, alternate endpoints, and retries
+of uncertain booked transport calls. The worker's exact prompt token
+accounting and full source coverage remain unchanged. Other generic KMD
+deployments retain their existing configuration when the opt-in is absent.

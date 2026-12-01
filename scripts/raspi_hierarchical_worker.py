@@ -23,6 +23,9 @@ from datetime import datetime, timezone
 from collections import deque
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from file_system_catalog.library_broker_access import (
+    booking_required, check_model, read_credential, LibraryBrokerError,
+)
 from file_system_catalog.summary_coverage import (
     current_completed_originals, pending_failures, revision_identity, summary_progress_metrics,
 )
@@ -275,6 +278,9 @@ def run(
             or (context_cap_tokens is not None and not 1024<=context_cap_tokens<=262144)
             or not 0<=shared_slot_idle_seconds<=300):
         raise ValueError("invalid bounded local model configuration")
+    check_model(model_url, model_name)
+    if booking_required() and shared_slot_idle_seconds:
+        raise ValueError("booked Q4 worker cannot use legacy slot polling")
     if not CLI.is_file() or not SOURCE_MAP.is_file() or not FILEDB.is_file():
         raise FileNotFoundError("missing canonical KnowMoreDiRT summary program/database")
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -392,6 +398,13 @@ def run(
                 enforce_original_boundary_hold()
                 if stop:
                     break
+                if booking_required():
+                    try:
+                        read_credential()
+                    except LibraryBrokerError:
+                        state_update(phase="waiting_for_broker", current_original=None)
+                        time.sleep(max(5, min(30, sleep_seconds or 5)))
+                        continue
                 if runtime_enabled:
                     assignment = current_assignment(
                         ALLOCATION_MANIFEST,worker=runtime_label,default=shard_set,

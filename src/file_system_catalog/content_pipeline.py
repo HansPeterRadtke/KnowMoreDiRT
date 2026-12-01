@@ -40,6 +40,8 @@ from context_capacity import (
     positive_float,
 )
 
+from .library_broker_access import booking_required, open_model_request, LibraryBrokerError
+
 from .content_schema import (
     CHUNK_COLUMN_NAMES,
     CHUNK_TABLE_NAME,
@@ -286,14 +288,21 @@ def request_json(url: str, payload: dict[str, Any] | None = None, *, timeout: fl
     while True:
         attempt += 1
         try:
-            with urllib.request.urlopen(request, timeout=effective_timeout) as response:
+            with open_model_request(request, timeout=effective_timeout) as response:
                 raw = response.read()
             break
         except urllib.error.HTTPError as error:
+            if booking_required():
+                error.close()
+                raise LibraryBrokerError(f"library_model_http_{error.code}") from None
             body = error.read().decode("utf-8", "backslashreplace")
             if not _filesystem_retryable_transport_error(error, retry_statuses):
                 raise RuntimeError(f"HTTP {error.code} from {url}: {body}") from error
         except Exception as error:
+            if booking_required():
+                if isinstance(error, LibraryBrokerError):
+                    raise
+                raise LibraryBrokerError("library_model_response_unverified") from None
             if not _filesystem_retryable_transport_error(error, retry_statuses):
                 raise
         delay = _filesystem_transient_retry_seconds()
@@ -361,7 +370,7 @@ def stream_chat_completion_json(
         stream_events = 0
         stream_bytes = 0
         try:
-            with urllib.request.urlopen(request, timeout=per_token_timeout_seconds) as response:
+            with open_model_request(request, timeout=per_token_timeout_seconds) as response:
                 for raw_line in response:
                     stream_bytes += len(raw_line)
                     line = raw_line.decode("utf-8", "replace").strip()
@@ -415,10 +424,17 @@ def stream_chat_completion_json(
                             saw_terminal_event = True
             break
         except urllib.error.HTTPError as error:
+            if booking_required():
+                error.close()
+                raise LibraryBrokerError(f"library_model_http_{error.code}") from None
             if not _filesystem_retryable_transport_error(error, retry_statuses):
                 body_text = error.read().decode("utf-8", "backslashreplace")
                 raise RuntimeError(f"HTTP {error.code} from {url}: {body_text[:2000]}") from error
         except Exception as error:
+            if booking_required():
+                if isinstance(error, LibraryBrokerError):
+                    raise
+                raise LibraryBrokerError("library_model_response_unverified") from None
             if not _filesystem_retryable_transport_error(error, retry_statuses):
                 raise
         delay = _filesystem_transient_retry_seconds()

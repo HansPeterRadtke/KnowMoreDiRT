@@ -17,6 +17,7 @@ from kmd_model_call_cache import (
     semantic_request_hash,
     write_model_call,
 )
+from .library_broker_access import booking_required, check_model
 from .hierarchical_summary import (
     EmbeddingContextExceeded, SUMMARY_FACETS_COMPACT_RETRY_SYSTEM,
     SUMMARY_FACETS_STRICT_SYSTEM,
@@ -44,6 +45,9 @@ class LocalSummaryModel:
         shared_slot_idle_seconds: float = 0.0,
         admission_max_wait_seconds: float = 3600.0,
     ):
+        check_model(base_url, model)
+        if booking_required() and shared_slot_idle_seconds:
+            raise ValueError("booked Q4 access must not use legacy shared-slot polling")
         if not base_url.startswith(("http://127.0.0.1:", "http://localhost:", "http://10.")):
             raise ValueError("only an explicitly configured local trusted model endpoint is allowed")
         if context_cap_tokens is not None and not 1024 <= context_cap_tokens <= 262144:
