@@ -24,7 +24,7 @@ from collections import deque
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from file_system_catalog.library_broker_access import (
-    booking_required, check_model, read_credential, LibraryBrokerError,
+    booking_required, check_model, require_access, LibraryAccessPaused, PAUSED_EXIT,
 )
 from file_system_catalog.summary_coverage import (
     current_completed_originals, pending_failures, revision_identity, summary_progress_metrics,
@@ -243,6 +243,8 @@ def run_command(parts, label, path):
     for line in tail.splitlines():
         if "ORIGINAL" in line or "COMPLETE_TREE" in line or "PLAN" in line or "CANONICAL_KMD_UPDATED" in line:
             print("KMD_HIERARCHICAL_RESULT", line[:1400], flush=True)
+    if result.returncode == PAUSED_EXIT and booking_required():
+        raise LibraryAccessPaused("library_child_access_paused")
     if result.returncode:
         raise RuntimeError(label + " exited " + str(result.returncode) + ": " + tail[-800:])
     return tail
@@ -398,13 +400,6 @@ def run(
                 enforce_original_boundary_hold()
                 if stop:
                     break
-                if booking_required():
-                    try:
-                        read_credential()
-                    except LibraryBrokerError:
-                        state_update(phase="waiting_for_broker", current_original=None)
-                        time.sleep(max(5, min(30, sleep_seconds or 5)))
-                        continue
                 if runtime_enabled:
                     assignment = current_assignment(
                         ALLOCATION_MANIFEST,worker=runtime_label,default=shard_set,
@@ -485,6 +480,7 @@ def run(
                 eligible_chars = metrics["eligible_text_characters"]
                 completed_in_pass = 0
                 allocation_changed = False
+                broker_paused = False
                 for path, original_sha, derived_sha, text_chars in records:
                     if stop: break
                     # Verify again at every source boundary; a hold posted
@@ -527,6 +523,8 @@ def run(
                                  current_characters=text_chars, current_started_utc=now())
                     try:
                         if dry_run:
+                            if booking_required():
+                                require_access()
                             run_command(["build", "--original-path", path,
                                          "--max-calls", str(max_calls),
                                          *model_flags,
@@ -535,6 +533,8 @@ def run(
                             from raspi_hierarchical_library import payload_path
                             completed_tree = payload_path(path, original_sha, derived_sha)
                             if not completed_tree.is_file():
+                                if booking_required():
+                                    require_access()
                                 run_command(
                                     ["build", "--original-path", path,
                                      "--max-calls", str(max_calls),
@@ -567,6 +567,29 @@ def run(
                             failed=failed,
                         )
                         print("KMD_HIERARCHICAL_DOCUMENT_COMPLETE", now(), path, flush=True)
+                    except LibraryAccessPaused as error:
+                        # Permission trouble is global, not an original's
+                        # failure. Do not penalize or walk the remaining
+                        # source backlog with this unavailable grant.
+                        state_update(phase="waiting_for_broker", current_original=None,
+                                     broker_pause_reason=str(error), failed=failed)
+                        print("KMD_HIERARCHICAL_BROKER_PAUSED", now(), str(error), flush=True)
+                        if once:
+                            return
+                        broker_paused = True
+                        # The previous source boundary is already complete.
+                        # Wait locally only; never poll the model or walk the
+                        # full document backlog under an unavailable grant.
+                        while not stop:
+                            time.sleep(30)
+                            if stop:
+                                break
+                            try:
+                                require_access()
+                            except LibraryAccessPaused:
+                                continue
+                            break
+                        break
                     except Exception as error:
                         num = min(100, int(status.get("attempts", 0)) + 1)
                         retry_delay = min(6*3600, 60 * 2**min(num-1,8))
@@ -590,6 +613,8 @@ def run(
                     if completed_in_pass >= 10:
                         break
                 if stop: break
+                if broker_paused:
+                    continue  # No document failure or new request on a refused grant.
                 if allocation_changed:
                     continue  # Release/acquisition takes effect immediately at boundary.
                 if not progress:

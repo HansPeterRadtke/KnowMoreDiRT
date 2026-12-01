@@ -39,6 +39,7 @@ from file_system_catalog.hierarchical_summary import (
     EmbeddingContextExceeded, HierarchicalSummarizer, SummaryActivity, SummaryNode, SummaryTree,
 )
 from file_system_catalog.hierarchical_summary_model import LocalSummaryModel
+from file_system_catalog.library_broker_access import LibraryAccessPaused, PAUSED_EXIT
 from file_system_catalog.hierarchical_summary_store import (
     append_summary_rows, prepare_node_facets, retain_fitting_native_fields, summary_rows, validate_complete_summary_tree,
 )
@@ -2559,4 +2560,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LibraryAccessPaused as error:
+        print("KMD_LIBRARY_ACCESS_PAUSED", str(error), flush=True)
+        raise SystemExit(PAUSED_EXIT) from None

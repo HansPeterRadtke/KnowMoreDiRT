@@ -307,3 +307,19 @@ or wrong-project credentials, redirects, alternate endpoints, and retries
 of uncertain booked transport calls. The worker's exact prompt token
 accounting and full source coverage remain unchanged. Other generic KMD
 deployments retain their existing configuration when the opt-in is absent.
+
+### Access failure is not a source failure
+
+A missing or stale credential may be awaited for a bounded interval
+before dispatching a request. Explicit authentication refusals (HTTP 401
+or 403) are recorded privately against the exact shared booking and its
+generation; that generation is then fenced before any new model request.
+The record contains no credential or source text. A worker pauses at the
+document boundary rather than converting missing/refused access into
+hundreds of unrelated document retry failures. Existing complete source
+trees remain eligible for ordinary import, and original-source search
+does not depend on the language-model grant. The controller does not
+request a replacement merely to evade a refusal. A confirmed independently
+admitted new generation is a separate grant. The broker owner must
+verify any same-generation recovery before archiving the refusal evidence.
+No legacy route, alternate model, or anonymous retry is permitted.

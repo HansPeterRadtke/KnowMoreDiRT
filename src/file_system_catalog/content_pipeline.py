@@ -730,6 +730,8 @@ class AnalysisClient:
                 write_model_call(model_call_hash, {"value": value})
                 return GeneratedAnalysis(value=value, response_metadata=metadata)
             except Exception as error:
+                if booking_required() and isinstance(error, LibraryBrokerError):
+                    raise
                 last_error = error
                 if attempt >= self.retries:
                     break

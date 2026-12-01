@@ -297,6 +297,42 @@ class ContinuousWorkerTest(unittest.TestCase):
         self.assertEqual(14400, runner.call_args.kwargs["timeout"])
         self.assertTrue(runner.call_args.kwargs["check"] is False)
 
+    def test_access_pause_is_not_a_document_failure(self):
+        worker=load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source-map.sqlite3";source.touch()
+            filedb=root/"filedb.sqlite3";filedb.touch()
+            cli=root/"test-cli.py";cli.touch()
+            with mock.patch.object(worker,"RUNROOT",root), \
+                 mock.patch.object(worker,"STATE",root/"progress.json"), \
+                 mock.patch.object(worker,"LOCK",root/".lock"), \
+                 mock.patch.object(worker,"SOURCE_MAP",source), \
+                 mock.patch.object(worker,"FILEDB",filedb), \
+                 mock.patch.object(worker,"CLI",cli), \
+                 mock.patch.object(worker,"scope",return_value=(
+                    [("docs/source.txt","a"*64,"b"*64,1200)],set())), \
+                 mock.patch.object(worker,"booking_required",return_value=True), \
+                 mock.patch.object(worker,"require_access",
+                    side_effect=worker.LibraryAccessPaused("library_credential_unavailable")), \
+                 mock.patch.object(worker,"run_command") as runner:
+                worker.run(sleep_seconds=0,max_calls=50,once=True,dry_run=True)
+            runner.assert_not_called()
+            state=json.loads((root/"progress.json").read_text())
+            self.assertEqual(state["phase"],"waiting_for_broker")
+            self.assertEqual(state["failed"],{})
+            self.assertIsNone(state["current_original"])
+
+    def test_child_access_pause_is_distinct_from_failed_source(self):
+        worker=load_worker()
+        class Response:
+            returncode=worker.PAUSED_EXIT
+            stdout="KMD_LIBRARY_ACCESS_PAUSED library_credential_unavailable"
+        with mock.patch.object(worker,"booking_required",return_value=True), \
+             mock.patch.object(worker.subprocess,"run",return_value=Response()):
+            with self.assertRaises(worker.LibraryAccessPaused):
+                worker.run_command(["build","--original-path","a"],"BUILD","a")
+
     def test_command_failure_is_not_reported_as_document_completion(self):
         worker = load_worker()
         class Response:

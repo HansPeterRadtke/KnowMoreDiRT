@@ -31,7 +31,8 @@ class LibraryBookingTests(unittest.TestCase):
 
     def call(self, url=access.BASE_URL + "/v1/chat/completions", data=b"{}"):
         return access.open_booked_request(urllib.request.Request(url, data=data),
-                 timeout=1, credential_path=self.path, clock=lambda:self.now)
+                 timeout=1, credential_path=self.path, refusal_dir=self.root/"refusals",
+                 clock=lambda:self.now)
 
     def test_exact_identity_header_and_body(self):
         self.write()
@@ -73,6 +74,58 @@ class LibraryBookingTests(unittest.TestCase):
                     pipeline.stream_chat_completion_json(access.BASE_URL+"/v1/chat/completions",
                                                          {},per_token_timeout_seconds=1)
                 self.assertEqual(op.call_count, 1)
+
+    def test_explicit_refusal_persists_across_clients_and_credential_refresh(self):
+        self.write()
+        with patch.object(access, "_direct_opener") as opener:
+            opener.return_value.open.side_effect=urllib.error.HTTPError(
+                access.BASE_URL+"/v1/chat/completions",403,"refused",{},None)
+            with self.assertRaises(access.LibraryAccessPaused):
+                self.call()
+            self.assertEqual(opener.return_value.open.call_count,1)
+        markers=list((self.root/"refusals").glob("*.json"))
+        self.assertEqual(len(markers),1)
+        marker=json.loads(markers[0].read_text())
+        self.assertEqual(marker["booking_id"],self.record["booking_id"])
+        self.assertEqual(marker["generation"],1)
+        self.assertEqual(marker["reason"],"http_403")
+        self.assertNotIn("credential",marker)
+        self.write(credential="rb1_"+"c"*43, valid_until=1044)
+        with patch.object(access, "_direct_opener") as opener:
+            with self.assertRaisesRegex(access.LibraryAccessPaused,"generation_refused"):
+                self.call()
+            opener.assert_not_called()
+        # A distinct legitimately issued, current generation has its own identity.
+        self.write(generation=2)
+        with patch.object(access, "_direct_opener") as opener:
+            self.call()
+            opener.assert_called_once()
+
+    def test_unavailable_credential_waits_only_before_dispatch(self):
+        ticks=[0.0]
+        def wait(seconds):
+            ticks[0]+=seconds
+            self.write()
+        got=access.await_access(self.path,directory=self.root/"refusals",
+                               clock=lambda:self.now,wait_seconds=5,
+                               monotonic=lambda:ticks[0],sleep=wait)
+        self.assertEqual(ticks[0],1.0)
+        self.assertEqual(got["booking_id"],self.record["booking_id"])
+        access.record_refusal(got,"http_403",directory=self.root/"refusals",clock=lambda:self.now)
+        with self.assertRaises(access.LibraryAccessPaused):
+            access.await_access(self.path,directory=self.root/"refusals",
+                                clock=lambda:self.now,wait_seconds=5,
+                                monotonic=lambda:ticks[0],sleep=lambda _:self.fail("refusal must not wait/retry"))
+
+    def test_malformed_refusal_entry_is_fail_closed(self):
+        self.write()
+        d=self.root/"refusals";d.mkdir(mode=0o700)
+        marker=d/(self.record["booking_id"]+"-1.json")
+        marker.symlink_to("/dev/null")
+        with patch.object(access,"_direct_opener") as opener:
+            with self.assertRaises(access.LibraryAccessPaused):
+                self.call()
+            opener.assert_not_called()
 
     def test_other_model_and_slot_poll_rejected(self):
         with patch.dict(os.environ, {access.ENV:"1"}):
