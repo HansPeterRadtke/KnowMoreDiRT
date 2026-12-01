@@ -481,6 +481,74 @@ class SourceClaimEvidenceCandidatesTest(unittest.TestCase):
         self.assertTrue(c["source_percent_word_unit_present_at_matched_value"])
         self.assertEqual("NONE",c["automatic_truth_verdict"])
 
+    def test_exact_target_after_many_unrelated_percentages(self):
+        source=("[[SOURCE UNIT: PDF page 1]]\n" + "1% " * 5100
+                + "[[SOURCE UNIT: PDF page 2]]\nTarget result was 99%.")
+        c=scan_summary_claims(summary="The target result was 99%.",
+            source=source)["claims"][0]
+        self.assertEqual("exact_percent_text",c["source_numeric_text_match_kind"])
+        self.assertEqual("PDF page 2",c["source_evidence"][0]["source_unit_label"])
+
+    def test_leading_decimal_mismatch_precedes_unrelated_bare_number(self):
+        source=("[[SOURCE UNIT: PDF page 189]]\n"
+                "An undefended model will have a .99% chance of being wrong.\n"
+                "[[SOURCE UNIT: PDF page 192]]\nReference pages 99–108.\n")
+        c=scan_summary_claims(summary="The undefended model has a 99% error rate.",
+                              source=source)["claims"][0]
+        self.assertEqual("leading_decimal_magnitude_review",c["source_numeric_text_match_kind"])
+        self.assertEqual("different_decimal_magnitude_check_original_render",c["evidence_status"])
+        self.assertTrue(c["possible_leading_decimal_magnitude_mismatch_needs_render"])
+        self.assertFalse(c["source_percent_symbol_present_at_matched_value"])
+        self.assertFalse(c["exact_text_occurrence_of_summary_percent"])
+        self.assertEqual("NONE",c["automatic_truth_verdict"])
+        e=c["source_evidence"][0]
+        self.assertEqual("PDF page 189",e["source_unit_label"])
+        self.assertEqual(source.index(".99%"),e["matched_anchor_char"])
+        self.assertEqual(source[e["start_char"]:e["end_char"]],e["source_excerpt"])
+
+    def test_leading_decimal_cue_is_not_a_value_conversion_or_suffix_match(self):
+        for literal in ("-99%","−99%","0.99%","1.99%","199%","1,99%",
+                        "1234.99%", "A.99%", ".9999%","-.99%"):
+            with self.subTest(literal=literal):
+                c=scan_summary_claims(summary="The rate is 99%.",
+                      source="[[SOURCE UNIT: PDF page 1]]\n"+literal)["claims"][0]
+                self.assertFalse(c["exact_text_occurrence_of_summary_percent"])
+                self.assertFalse(c["source_percent_symbol_present_at_matched_value"])
+                self.assertFalse(c["possible_leading_decimal_magnitude_mismatch_needs_render"])
+        c=scan_summary_claims(summary="The rate is 0.99%.",
+            source="[[SOURCE UNIT: PDF page 1]]\n.99%")["claims"][0]
+        self.assertEqual("numerically_equivalent_percent_text",c["source_numeric_text_match_kind"])
+        self.assertFalse(c["possible_leading_decimal_magnitude_mismatch_needs_render"])
+
+    def test_exact_value_and_source_span_fence_precede_decimal_cue(self):
+        first="[[SOURCE UNIT: PDF page 1]]\nThe study says .99%.\n"
+        second="[[SOURCE UNIT: PDF page 2]]\nThe study says 99%.\n"
+        c=scan_summary_claims(summary="The study says 99%.",source=first+second)["claims"][0]
+        self.assertEqual("exact_percent_text",c["source_numeric_text_match_kind"])
+        self.assertEqual("PDF page 2",c["source_evidence"][0]["source_unit_label"])
+        c=scan_summary_claims(summary="The study says 99%.",source=first+second,
+             source_end_char=len(first))["claims"][0]
+        self.assertEqual("leading_decimal_magnitude_review",c["source_numeric_text_match_kind"])
+        # A node starting inside an existing number cannot borrow its suffix.
+        source="[[SOURCE UNIT: PDF page 4]]\nThe rate was 199%."
+        c=scan_summary_claims(summary="The study says 99%.",source=source,
+             source_start_char=source.index("199%")+1)["claims"][0]
+        self.assertEqual([],c["source_evidence"])
+
+    def test_signed_leading_and_range_summary_percent_values(self):
+        cases=[("−.99%","-0.99%","-0.99%"),
+               ("+.99%","0,99%","0.99%"),
+               ("95-100%","100.0%","100%"),
+               ("95–100%","100%","100%"),
+               ("-12.5%","−12,5%","-12.5%")]
+        for summary,source,wanted in cases:
+            with self.subTest(summary=summary,source=source):
+                c=scan_summary_claims(summary="Reported "+summary+".",
+                    source="[[SOURCE UNIT: PDF page 2]]\n"+source)["claims"][0]
+                self.assertEqual(wanted,c["matched_value"])
+                self.assertTrue(c["source_percent_symbol_present_at_matched_value"])
+                self.assertEqual("NONE",c["automatic_truth_verdict"])
+
     def test_numeric_table_cell_without_percent_unit_is_only_review_candidate(self):
         source=(
             "[[SOURCE UNIT: PDF page 9]]\n"

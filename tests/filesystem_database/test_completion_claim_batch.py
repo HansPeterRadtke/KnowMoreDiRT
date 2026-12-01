@@ -201,6 +201,17 @@ def test_explicit_percentage_point_unit_is_high_priority_source_metric_review():
     assert report["factual_accuracy_not_automatically_determined"]
 
 
+def test_decimal_review_survives_batch_and_is_never_numeric_support():
+    report=summarize_current_native_claim_review(frozen(),review([
+        claim("different_decimal_magnitude_check_original_render",numeric="99%"),
+        claim("exact_numeric_text_occurs_in_extracted_source",numeric="-0.99%")
+    ]))
+    assert report["unattributed_or_unlocated_numeric_review_candidates"]==1
+    assert report["claim_locators"][0]["review_priority_label"]==(
+        "original_numeric_glyph_and_decimal_magnitude_review")
+    assert report["claim_locators"][1]["value"]=="-0.99%"
+    assert report["factual_accuracy_not_automatically_determined"]
+
 def test_bare_number_without_unit_requires_table_and_attribution_review():
     result=summarize_current_native_claim_review(
       frozen(),review([claim("number_without_percent_symbol_check_original_table_or_figure_unit")])

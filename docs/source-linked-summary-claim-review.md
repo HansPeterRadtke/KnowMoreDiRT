@@ -323,3 +323,18 @@ request a replacement merely to evade a refusal. A confirmed independently
 admitted new generation is a separate grant. The broker owner must
 verify any same-generation recovery before archiving the refusal evidence.
 No legacy route, alternate model, or anonymous retry is permitted.
+
+### Numeric glyph and decimal review
+
+Signed and leading-decimal percentages retain their magnitude and sign.
+An extracted `.99%` is numerically equivalent to `0.99%`, never to
+`99%`. If an integer percentage lacks a same-value source-unit match,
+a leading-decimal text-layer candidate with the same digits is prioritized
+ahead of unrelated bare numbers in citations or tables. This is explicitly
+a different-magnitude review cue, not numerical equivalence. Inspect the
+rendered original page before changing or excluding any generated claim.
+For example, the archived *Large Language Models in Cybersecurity*,
+physical page 189, visibly prints 99%, although Poppler extracts .99%.
+The visible publisher wording is an author statement, not an independently
+replicated error-rate measurement. Source-interval boundaries, full-source
+identity checks and the no-automatic-truth-verdict rule remain in force.

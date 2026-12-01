@@ -28,6 +28,8 @@ REVIEW_RISK = {
         "original_table_unit_and_subject_review",
     "percentage_point_unit_not_percent_rate_review":
         "original_percentage_points_vs_percent_metric_review",
+    "different_decimal_magnitude_check_original_render":
+        "original_numeric_glyph_and_decimal_magnitude_review",
     "conditional_language_in_candidate_source_passage":
         "original_qualifier_or_forecast_review",
     "different_numeric_format_same_percent_value_verify_context":
@@ -167,7 +169,7 @@ def summarize_current_native_claim_review(
             if kind == "quantified_summary_claim":
                 val = claim.get("matched_value")
                 if (not isinstance(val, str)
-                        or re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?%", val) is None):
+                        or re.fullmatch(r"-?[0-9]{1,3}(?:\.[0-9]{1,3})?%", val) is None):
                     raise ValueError("numeric claim missing bounded percent")
             else:
                 val = None
@@ -216,6 +218,7 @@ def summarize_current_native_claim_review(
               "not_found_in_extracted_text_check_original_figures",
               "number_without_percent_symbol_check_original_table_or_figure_unit",
               "percentage_point_unit_not_percent_rate_review",
+              "different_decimal_magnitude_check_original_render",
               "conditional_language_in_candidate_source_passage"
             )
         ),

@@ -13,7 +13,34 @@ from itertools import islice
 import re
 from typing import Any
 
-_NUMBER = re.compile(r"(?<![\w.])(?P<number>\d{1,3}(?:[.,]\d{1,3})?)\s*%", re.I)
+# Preserve signs and leading decimal separators. Never parse the tail of
+# a signed, comma-decimal, or larger number as an independent percent.
+_NUMERIC = r"[+\-−]?(?:[0-9]{1,3}(?:[.,][0-9]{1,3})?|[.,][0-9]{1,3})"
+# Preserve unsigned upper endpoints of explicit numeric ranges such as 95-100%.
+# A standalone minus still belongs to the number.
+_NUM_START = r"(?:(?<![\w.,+\-−])|(?<=[0-9]-)(?=[0-9]))"
+_NUMBER = re.compile(_NUM_START + r"(?P<number>" + _NUMERIC + r")\s*%", re.I)
+_SPELLED_PERCENT = re.compile(
+    _NUM_START + r"(?P<number>" + _NUMERIC + r")\s+(?:percent|per\s+cent)\b", re.I)
+_POINT_PERCENT = re.compile(
+    _NUM_START + r"(?P<number>" + _NUMERIC + r")\s+(?:pp|percentage\s+points?)\b", re.I)
+# PDF extraction occasionally inserts a leading dot before a visible integer
+# percent. Treat this as a possible *different magnitude* locator, not an
+# equivalent number or automatic correction. Spaces within the malformed
+# decimal are allowed only here, never in the exact numeric parser.
+_LEADING_DECIMAL_CUE = re.compile(
+    _NUM_START + r"(?P<separator>[.,])[ \t]*(?P<digits>[0-9]{1,3})[ \t]*%", re.I)
+
+
+def _canonical_percent(number: str) -> str:
+    number = number.replace(",", ".").replace("−", "-")
+    if number.startswith("+"):
+        number = number[1:]
+    if number.startswith("."):
+        number = "0" + number
+    elif number.startswith("-."):
+        number = "-0" + number[1:]
+    return number
 _GPU = re.compile(r"\bgpus?\b", re.I)
 _EFFECT = re.compile(r"\b(?:boosts?|improves?|increases?|accelerates?|enhances?|outperforms?)\b", re.I)
 _MODAL = re.compile(r"\b(?:would|could|might|may|potential(?:ly)?|expected|predict(?:s|ed)?|"
@@ -221,65 +248,62 @@ def scan_summary_claims(
     seen = set()
     for start, end, sentence in _sentences(summary):
         for percent in _NUMBER.finditer(sentence):
-            value = percent.group("number").replace(",", ".")
-            token = re.compile(r"(?<![\w.])" + re.escape(value) + r"\s*%", re.I)
-            positions = [source_start_char + m.start() for m in islice(token.finditer(scoped_source), 5000)]
+            raw_number = percent.group("number")
+            value = _canonical_percent(raw_number)
+            expected = Decimal(value)
+            # Work with complete bounded tokens, not a substring search.
+            # The real preceding character remains visible to lookbehind
+            # even if a node interval begins in the middle of a number.
+            def matches(pattern):
+                for match in islice(pattern.finditer(
+                        source, source_start_char, source_end_char), 5000):
+                    # endpos must not turn a clipped unit word into a
+                    # complete one. Numeric-percent tokens end in '%'.
+                    if (match.end() == source_end_char and source_end_char < len(source)
+                            and pattern in (_SPELLED_PERCENT, _POINT_PERCENT)
+                            and re.match(r"[\w]", source[source_end_char])):
+                        continue
+                    yield match
+
+            # Exact matching must not miss a later target merely because
+            # thousands of *other* percentages precede it in a long book.
+            literal_pattern = re.compile(_NUM_START + re.escape(raw_number) + r"\s*%", re.I)
+            positions = [m.start() for m in matches(literal_pattern)]
             match_kind = "exact_percent_text" if positions else "no_text_match"
             if not positions:
-                # 0% and 0.0% are arithmetically equal but different source
-                # strings. This is a locator, NOT proof of the claim's scope.
-                equivalent = re.compile(
-                    r"(?<![\w.])(?P<number>\d{1,3}(?:\.\d{1,3})?)\s*%",re.I,
-                )
-                expected = Decimal(value)
-                positions = [source_start_char + match.start() for match in
-                             islice(equivalent.finditer(scoped_source), 5000)
-                             if Decimal(match.group("number")) == expected]
+                positions = [m.start() for m in matches(_NUMBER)
+                             if Decimal(_canonical_percent(m.group("number"))) == expected]
                 if positions:
                     match_kind = "numerically_equivalent_percent_text"
             if not positions:
-                # Prose in real publisher originals often spells out the
-                # percentage unit: "39.5 percent" or "39,5 per cent". The
-                # generated summary may abbreviate that SAME unit as "39.5%".
-                # Strict numeric boundaries plus a complete unit *word*
-                # distinguish such a source locator from a bare table cell,
-                # a percentile, a longer number or an unrelated page.
-                # This is still lexical source evidence, NOT a truth verdict.
-                spelled_unit = re.compile(
-                    r"(?<![\w.,])(?P<number>\d{1,3}(?:[.,]\d{1,3})?)"
-                    r"\s+(?:percent|per\s+cent)\b", re.I,
-                )
-                expected = Decimal(value)
-                positions = [source_start_char + match.start() for match in
-                             islice(spelled_unit.finditer(scoped_source), 5000)
-                             if Decimal(match.group("number").replace(",", ".")) == expected]
+                positions = [m.start() for m in matches(_SPELLED_PERCENT)
+                             if Decimal(_canonical_percent(m.group("number"))) == expected]
                 if positions:
                     match_kind = "spelled_percent_unit"
             if not positions:
-                # A percentage-point change is not a percentage/rate, even
-                # when the numeric value is identical (39.3 pp vs 39.3%).
-                # Preserve this difference as a high-priority source review
-                # cue, never an automatic verdict on a model-generated claim.
-                # Existing exact percentage sign/word matches take priority.
-                point_unit = re.compile(
-                    r"(?<![\w.,])(?P<number>\d{1,3}(?:[.,]\d{1,3})?)"
-                    r"\s+(?:pp|percentage\s+points?)\b", re.I,
-                )
-                expected = Decimal(value)
-                positions = [source_start_char + match.start() for match in
-                             islice(point_unit.finditer(scoped_source), 5000)
-                             if Decimal(match.group("number").replace(",", ".")) == expected]
+                positions = [m.start() for m in matches(_POINT_PERCENT)
+                             if Decimal(_canonical_percent(m.group("number"))) == expected]
                 if positions:
                     match_kind = "percentage_point_unit"
+            if not positions and expected == expected.to_integral_value() and expected > 0:
+                # A leading decimal is not the same percentage. For example,
+                # a source text layer ".99%" may be a genuine 0.99% or a
+                # glyph extraction error on a printed 99%. Prefer the actual
+                # relevant page to unrelated bare "99" reference numbers.
+                positions = [m.start() for m in matches(_LEADING_DECIMAL_CUE)
+                             if Decimal(m.group("digits")) == expected]
+                if positions:
+                    match_kind = "leading_decimal_magnitude_review"
             if not positions:
-                # PDF tables sometimes omit '%' in the cell and put the unit
-                # in a column header. The bare number is *only* a locator;
-                # it does not establish that this cell measures a percentage.
-                numeric_without_unit = re.compile(
-                    r"(?<![\w.,])" + re.escape(value) + r"(?![\w.,%])", re.I,
-                )
-                positions = [source_start_char + m.start() for m in
-                             islice(numeric_without_unit.finditer(scoped_source), 5000)]
+                # Bare table cells are locators only. Include a signed exact
+                # numeric form, but reject partial tokens, percent signs
+                # separated by whitespace, and truncated word/number tails.
+                bare = re.compile(
+                    _NUM_START + re.escape(value) + r"(?![\w.,+\-−]|\s*%)", re.I)
+                positions = [m.start() for m in islice(
+                    bare.finditer(source, source_start_char, source_end_char), 5000)
+                    if m.end() < source_end_char or source_end_char == len(source)
+                    or not re.match(r"[\w.,+\-−%]", source[source_end_char])]
                 if positions:
                     match_kind = "bare_number_no_unit"
             source_percent_literal_present = match_kind in (
@@ -319,6 +343,8 @@ def scan_summary_claims(
                         "different_numeric_format_same_percent_value_verify_context",
                     "percentage_point_unit":
                         "percentage_point_unit_not_percent_rate_review",
+                    "leading_decimal_magnitude_review":
+                        "different_decimal_magnitude_check_original_render",
                     "bare_number_no_unit":
                         "number_without_percent_symbol_check_original_table_or_figure_unit",
                     "no_text_match": "not_found_in_extracted_text_check_original_figures",
@@ -330,6 +356,8 @@ def scan_summary_claims(
                     match_kind == "spelled_percent_unit",
                 "source_percentage_point_unit_present_at_matched_value":
                     match_kind == "percentage_point_unit",
+                "possible_leading_decimal_magnitude_mismatch_needs_render":
+                    match_kind == "leading_decimal_magnitude_review",
                 "matching_bare_number_is_not_percentage_unit_proof":
                     match_kind == "bare_number_no_unit",
                 "source_evidence": evidence,
@@ -343,6 +371,8 @@ def scan_summary_claims(
                                   " the source contains only a bare numeric"
                                   " table cell, independently verify its"
                                   " column unit from the original PDF."
+                                  " A different decimal magnitude is a review cue:"
+                                  " inspect the rendered original, not just its text layer."
                                   " Matching a number never establishes support."),
                 "automatic_truth_verdict": "NONE",
             })
