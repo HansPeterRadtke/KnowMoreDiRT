@@ -126,3 +126,9 @@ RAM-only lexical index with fresh original/derivative/native identity checks,
 without changing the native semantic index or acquiring sources. Optional
 original-text context adds separate neighboring passages and shows every
 omitted interval while preserving the search order and short excerpt.
+
+Optional [two-query original PDF context bundles](docs/verified-original-pdf-bundle.md)
+keep independently ranked claim and qualification searches against one
+approved original, verify and deduplicate full physical pages and their
+neighbors, and explicitly report incomplete or budget-limited context.
+They do not change default search, infer factual answers, or acquire sources.
