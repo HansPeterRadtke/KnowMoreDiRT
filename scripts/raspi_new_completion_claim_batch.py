@@ -284,6 +284,9 @@ def audit_fresh_completions(
         "total_unattributed_or_unlocated_review_candidates":sum(
             x["unattributed_or_unlocated_numeric_review_candidates"] for x in reports
         ),
+        "total_direct_numeric_qualification_review_candidates":sum(
+            x["direct_numeric_qualification_review_candidates"] for x in reports
+        ),
         "original_publisher_visual_page_geometry_not_automatically_verified":True,
         "no_number_match_proves_model_or_metric_attribution":True,
         "no_absent_number_is_automatically_an_incorrect_fact":True,
@@ -304,6 +307,8 @@ def audit_fresh_completions(
         "current_original_native_summary_nodes":sum(x["native_node_count_source_sha_graph_reverified"] for x in reports),
         "numeric_and_condition_review_candidates":result["total_quantitative_and_qualifier_review_candidates"],
         "review_priority_candidates":result["total_unattributed_or_unlocated_review_candidates"],
+        "direct_numeric_qualification_review_candidates":
+            result["total_direct_numeric_qualification_review_candidates"],
         "explicit_unit_root_quantity_candidates":result["explicit_native_root_duration_and_ratio_quantity_candidates"],
         "explicit_unit_quantities_needing_extra_source_review":
             result["explicit_native_root_quantity_missing_or_rate_changed_candidates"],

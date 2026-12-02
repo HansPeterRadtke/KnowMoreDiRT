@@ -185,13 +185,51 @@ def summarize_current_native_claim_review(
                         or source["start_char"] < 0
                         or source["end_char"] <= source["start_char"]):
                     raise ValueError("malformed publisher source text locator")
+                cues = source.get("possible_missing_qualification_review_cues", [])
+                if not isinstance(cues, list) or len(cues) > 12:
+                    raise ValueError("unbounded source qualification review locators")
+                qualification_locators = []
+                for cue in cues:
+                    if (not isinstance(cue, dict)
+                            or not _valid_sha(cue.get("original_phrase_sha256"))
+                            or type(cue.get("source_start_char")) is not int
+                            or type(cue.get("source_end_char")) is not int
+                            or not source["start_char"] <= cue["source_start_char"] < cue["source_end_char"] <= source["end_char"]
+                            or cue.get("semantic_relevance_to_claim") != "NOT_ASSESSED"
+                            or type(cue.get("phrase_occurs_in_summary_sentence")) is not bool):
+                        raise ValueError("invalid bounded source qualification locator")
+                    binding = cue.get("qualification_binding", "nearby_context")
+                    at_number = cue.get("phrase_occurs_at_matched_summary_number")
+                    if (binding not in ("nearby_context", "direct_numeric_prefix")
+                            or (binding == "direct_numeric_prefix" and at_number is not False)
+                            or (binding == "nearby_context" and
+                                (at_number is not None or cue["phrase_occurs_in_summary_sentence"]))):
+                        raise ValueError("inconsistent source qualification locator")
+                    qualification_locators.append({
+                        "original_derived_start": cue["source_start_char"],
+                        "original_derived_end": cue["source_end_char"],
+                        "original_phrase_sha256": cue["original_phrase_sha256"],
+                        "qualification_binding": binding,
+                        "phrase_occurs_in_summary_sentence": cue["phrase_occurs_in_summary_sentence"],
+                        "phrase_occurs_at_matched_summary_number": at_number,
+                        "semantic_relevance_to_claim": "NOT_ASSESSED",
+                    })
                 anchors.append({
                     "extracted_source_unit_label_not_physical_page_proof":
                         source.get("source_unit_label"),
                     "original_derived_start": source["start_char"],
                     "original_derived_end": source["end_char"],
                     "source_excerpt_sha256": source["excerpt_sha256"],
+                    "qualification_review_locators": qualification_locators,
                 })
+            number_offsets = {}
+            if "summary_number_start_char" in claim or "summary_number_end_char" in claim:
+                a, b = claim.get("summary_number_start_char"), claim.get("summary_number_end_char")
+                if (kind != "quantified_summary_claim" or type(a) is not int
+                        or type(b) is not int or not 0 <= a < b
+                        or not claim.get("claim_start_char", -1) <= a < b <= claim.get("claim_end_char", -1)):
+                    raise ValueError("invalid generated numeric occurrence offsets")
+                number_offsets = {"summary_number_start_char": a, "summary_number_end_char": b}
             counters[reason] += 1
             cases.append({
                 "node_summary_sha256": node["native_summary_sha256"],
@@ -201,6 +239,11 @@ def summarize_current_native_claim_review(
                 "source_evidence_status": reason,
                 "review_priority_label": risk,
                 "source_anchor_locations": anchors,
+                **number_offsets,
+                "direct_numeric_qualification_review_candidates": sum(
+                    q["qualification_binding"] == "direct_numeric_prefix"
+                    for anchor in anchors for q in anchor["qualification_review_locators"]
+                ),
                 "matching_text_never_means_factual_attribution": True,
             })
     return {
@@ -223,6 +266,9 @@ def summarize_current_native_claim_review(
             )
         ),
         "claim_locators": cases,
+        "direct_numeric_qualification_review_candidates": sum(
+            case["direct_numeric_qualification_review_candidates"] for case in cases
+        ),
         "no_publisher_excerpts_or_native_generated_claim_text_copied": True,
         "factual_accuracy_not_automatically_determined": True,
     }

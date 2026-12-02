@@ -167,10 +167,22 @@ the output now supplies a short, separately hashed and offset-linked
 review hints, not assertions that the summary lost a meaningful condition.
 The cue must be within two hundred and forty source characters of the
 specific match, even when the displayed evidence has a larger context.
-This distinction prevents an unrelated nearby claim's caveat from being
-automatically associated with a different percentage. An already repeated
-literal qualifier is not listed as missing; equivalent phrasing still needs
-human or model interpretation against the original.
+This proximity limit is a review heuristic, not semantic attribution.
+For direct numeric bounds such as "up to", "at most", and "at least",
+the reviewer now checks the specific percentage occurrence: only a bound
+immediately before that original number becomes a direct-prefix cue, and
+its literal preservation is checked at the corresponding summary number.
+A bound on another number in the same sentence does not satisfy this
+check. Repeated equal values retain distinct summary offsets. Other
+nearby qualifiers remain context-review hints. Equivalent wording and
+metric attribution still require interpretation of the original.
+
+Compact new-completion review receipts preserve qualification locator
+offsets and hashes without copying private source phrases or generated
+claim text. The direct numeric qualification count counts review cues,
+not distinct false facts; its scope is lexical and the underlying
+numeric occurrence status remains separate. These checks do not modify
+existing summary text, search rankings, or original files.
 
 The original PDF may present the number only in a figure, table or
 illustration. Source-unit labels are taken from the marker containing the

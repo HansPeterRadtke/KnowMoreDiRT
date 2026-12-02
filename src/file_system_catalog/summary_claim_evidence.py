@@ -45,8 +45,12 @@ _GPU = re.compile(r"\bgpus?\b", re.I)
 _EFFECT = re.compile(r"\b(?:boosts?|improves?|increases?|accelerates?|enhances?|outperforms?)\b", re.I)
 _MODAL = re.compile(r"\b(?:would|could|might|may|potential(?:ly)?|expected|predict(?:s|ed)?|"
                     r"propos(?:e|es|ed)|future|hypothes(?:is|ized))\b", re.I)
+# Direct numeric bounds need occurrence-level review: a bound on one
+# percentage in a sentence does not necessarily qualify its other percentages.
+_NUMERIC_BOUND = r"(?:up\s+to|at\s+most|at\s+least|no\s+more\s+than|no\s+less\s+than|as\s+much\s+as|as\s+little\s+as)"
+_BOUND_PHRASE = re.compile(_NUMERIC_BOUND, re.I)
 _QUALIFIERS = re.compile(
-    r"\b(?:often|sometimes|estimated|estimate|up to|at most|conditional|"
+    r"\b(?:often|sometimes|estimated|estimate|" + _NUMERIC_BOUND + r"|conditional|"
     r"model[- ]scored|based on|compared (?:to|with)|may|might|could|would|"
     r"predict(?:s|ed)?|potential(?:ly)?|upper[- ]bound)\b", re.I,
 )
@@ -93,7 +97,8 @@ def _page_label(source: str, at: int) -> str | None:
 
 
 def _evidence(source: str, sentence: str, locations: list[int], *,
-              context_chars: int, maximum: int, region_start: int, region_end: int) -> list[dict[str, Any]]:
+              context_chars: int, maximum: int, region_start: int, region_end: int,
+              summary_number_start: int | None = None) -> list[dict[str, Any]]:
     ranking = []
     claim_words = _tokens(sentence)
     for position in locations[:5000]:
@@ -118,23 +123,40 @@ def _evidence(source: str, sentence: str, locations: list[int], *,
                              if abs(left + match.start() - position) <= 240]
         # This is a lexical *review cue* only. Its position and hash make it
         # possible to inspect the relevant original words independently.
-        qualifiers = [
-            {
+        qualifiers = []
+        for match in qualifier_matches:
+            phrase = match.group(0)
+            phrase_pattern = r"\s+".join(re.escape(word) for word in phrase.split())
+            in_sentence = bool(re.search(
+                r"(?<!\w)" + phrase_pattern + r"(?!\w)", sentence, re.I,
+            ))
+            binding = "nearby_context"
+            at_number = None
+            if summary_number_start is not None and _BOUND_PHRASE.fullmatch(phrase):
+                # Only a lexical bound immediately before this source number
+                # is a direct-prefix cue. Do not borrow the bound of another
+                # number from the wide source excerpt.
+                if (left + match.end() >= position
+                        or not source[left + match.end():position].isspace()):
+                    continue
+                binding = "direct_numeric_prefix"
+                at_number = bool(re.search(
+                    r"(?<!\w)" + phrase_pattern + r"\s+$",
+                    sentence[:summary_number_start], re.I,
+                ))
+            qualifiers.append({
                 "source_start_char": left + match.start(),
                 "source_end_char": left + match.end(),
-                "original_phrase": match.group(0),
-                "original_phrase_sha256": _sha(match.group(0)),
-                "phrase_occurs_in_summary_sentence": bool(re.search(
-                    r"(?<!\w)" + re.escape(match.group(0)) + r"(?!\w)",
-                    sentence, re.I,
-                )),
+                "original_phrase": phrase,
+                "original_phrase_sha256": _sha(phrase),
+                "phrase_occurs_in_summary_sentence": in_sentence,
+                "phrase_occurs_at_matched_summary_number": at_number,
+                "qualification_binding": binding,
                 "distance_from_matched_evidence_anchor_chars": abs(
                     left + match.start() - position
                 ),
                 "semantic_relevance_to_claim": "NOT_ASSESSED",
-            }
-            for match in qualifier_matches
-        ]
+            })
         qualifiers.sort(key=lambda x: (
             x["distance_from_matched_evidence_anchor_chars"],
             x["source_start_char"],
@@ -148,7 +170,10 @@ def _evidence(source: str, sentence: str, locations: list[int], *,
                 match.group(0).casefold() for match in qualifier_matches
             }),
             "possible_missing_qualification_review_cues": [
-                item for item in qualifiers if not item["phrase_occurs_in_summary_sentence"]
+                item for item in qualifiers
+                if (item["phrase_occurs_at_matched_summary_number"] is False
+                    or (item["phrase_occurs_at_matched_summary_number"] is None
+                        and not item["phrase_occurs_in_summary_sentence"]))
             ][:12],
             "qualification_cues_do_not_prove_a_claim_incorrect": True,
             "qualifier_cue_distance_limit_chars": 240,
@@ -309,7 +334,7 @@ def scan_summary_claims(
             source_percent_literal_present = match_kind in (
                 "exact_percent_text", "numerically_equivalent_percent_text",
             )
-            key = (start, "numeric", value)
+            key = (start + percent.start(), "numeric", value)
             if key in seen:
                 continue
             seen.add(key)
@@ -317,6 +342,7 @@ def scan_summary_claims(
                 source, sentence, positions, context_chars=context_chars,
                 maximum=maximum_evidence, region_start=source_start_char,
                 region_end=source_end_char,
+                summary_number_start=percent.start(),
             )
             source_row_review = (
                 _numeric_source_row_candidates(
@@ -335,6 +361,8 @@ def scan_summary_claims(
                 "claim_text": sentence.strip(),
                 "claim_sha256": _sha(sentence),
                 "matched_value": value + "%",
+                "summary_number_start_char": start + percent.start(),
+                "summary_number_end_char": start + percent.end(),
                 "evidence_status": {
                     "exact_percent_text": "exact_numeric_text_occurs_in_extracted_source",
                     "numerically_equivalent_percent_text":

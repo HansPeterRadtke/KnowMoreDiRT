@@ -620,6 +620,69 @@ class SourceClaimEvidenceCandidatesTest(unittest.TestCase):
         self.assertEqual("not_found_in_extracted_text_check_original_figures",
                          no_prefix["claims"][0]["evidence_status"])
 
+    def test_numeric_bound_does_not_transfer_to_another_number_in_same_sentence(self):
+        source = ("[[SOURCE UNIT: PDF page 1]]\n"
+                  "The method reduces errors by up to 35% and improves accuracy by up to 35.68%.")
+        summary = "The method reduces errors by up to 35% and improves accuracy by 35.68%."
+        report = scan_summary_claims(summary=summary, source=source)
+        first, second = report["claims"]
+        def direct(claim):
+            return [q for e in claim["source_evidence"]
+                    for q in e["possible_missing_qualification_review_cues"]
+                    if q.get("qualification_binding") == "direct_numeric_prefix"]
+        self.assertEqual([], direct(first))
+        self.assertEqual(1, len(direct(second)))
+        cue = direct(second)[0]
+        self.assertTrue(cue["phrase_occurs_in_summary_sentence"])
+        self.assertFalse(cue["phrase_occurs_at_matched_summary_number"])
+        self.assertEqual("up to", source[cue["source_start_char"]:cue["source_end_char"]])
+        self.assertEqual("35.68%", summary[second["summary_number_start_char"]:second["summary_number_end_char"]])
+        self.assertEqual("NONE", second["automatic_truth_verdict"])
+
+    def test_bound_prefixes_allow_whitespace_and_preserve_distinct_occurrences(self):
+        source = "First result: at most 10%. Second result: at least 10%."
+        summary = "First result: at most 10%, second result: 10%."
+        report = scan_summary_claims(summary=summary, source=source)
+        self.assertEqual(2, len(report["claims"]))
+        self.assertNotEqual(report["claims"][0]["summary_number_start_char"],
+                            report["claims"][1]["summary_number_start_char"])
+        source = "Accuracy improves by up\nto 35.68%."
+        summary = "Accuracy improves by up to 35.68%."
+        report = scan_summary_claims(summary=summary, source=source)
+        self.assertFalse(any(q.get("qualification_binding") == "direct_numeric_prefix"
+                         for e in report["claims"][0]["source_evidence"]
+                         for q in e["possible_missing_qualification_review_cues"]))
+
+    def test_compact_review_retains_qualification_locator_without_source_text(self):
+        from file_system_catalog.completion_claim_batch import (
+            FrozenCompletion, CURRENT_CLAIM, summarize_current_native_claim_review,
+        )
+        source = "Reduces errors by up to 35% and improves accuracy by up to 35.68%."
+        summary = "Reduces errors by up to 35% and improves accuracy by 35.68%."
+        digest = lambda x: hashlib.sha256(x.encode()).hexdigest()
+        report = scan_summary_claims(summary=summary, source=source)
+        original = FrozenCompletion("approved.pdf", digest("original"), digest(source), 1, "cursor")
+        checked = {
+            "schema": CURRENT_CLAIM,
+            "original_path": original.original_path,
+            "original_sha256": original.original_sha256,
+            "derived_sha256": original.derived_sha256,
+            "original_and_native_tree_checked_again_after_review": True,
+            "cannot_automatically_establish_factual_truth": True,
+            "verified_complete_native_source_tree": {"current_native_summary_nodes_fully_verified": 1},
+            "current_native_root_summary_sha256": digest(summary),
+            "all_native_node_claim_reviews": [{"native_summary_sha256": digest(summary), "claim_evidence": report}],
+        }
+        compact = summarize_current_native_claim_review(original, checked)
+        self.assertEqual(1, compact["direct_numeric_qualification_review_candidates"])
+        case = compact["claim_locators"][1]
+        cue = case["source_anchor_locations"][0]["qualification_review_locators"][0]
+        self.assertEqual(digest("up to"), cue["original_phrase_sha256"])
+        self.assertNotIn("original_phrase", cue)
+        self.assertFalse(cue["phrase_occurs_at_matched_summary_number"])
+        self.assertEqual("35.68%", summary[case["summary_number_start_char"]:case["summary_number_end_char"]])
+        self.assertTrue(compact["factual_accuracy_not_automatically_determined"])
+
 
 if __name__ == "__main__":
     unittest.main()
