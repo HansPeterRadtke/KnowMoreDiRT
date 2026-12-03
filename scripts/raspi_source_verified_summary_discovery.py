@@ -30,6 +30,9 @@ from file_system_catalog.recent_source_tree_audit import (
     audit_current_source_tree,MAX_SOURCE_BYTES,MAX_DERIVED_BYTES,PROMPT,
 )
 from scripts.raspi_summary_claim_evidence import read_approved_revision
+from file_system_catalog.summary_claim_quarantine import (
+    load_reviewed_source_corrections, recheck_reviewed_source_corrections,
+)
 
 DEFAULT_ORIGINAL_ROOT=Path('/data/var/Knowledge Library')
 DEFAULT_DERIVED_ROOT=Path('/data/var/knowmoredirt/knowledge-library/semantic/text')
@@ -93,9 +96,23 @@ def _url_in_scope(url: str | None, *, publisher_url_prefix: str) -> bool:
         return False
 
 
+def _native_registry_path(native_db:sqlite3.Connection) -> Path|None:
+    """Find the registry beside the actual native FileDB, not a global override."""
+    main=[row[2] for row in native_db.execute("PRAGMA database_list") if row[1]=='main']
+    if len(main)!=1:
+        raise ValueError('unique native main database required')
+    # In-memory fixtures have no installed operator registry.
+    return Path(main[0]).parent/'summary-claim-exclusions.json' if main[0] else None
+
+
+def _review_snapshot(registry:Path|None)->dict:
+    return load_reviewed_source_corrections(registry) if registry is not None else {}
+
+
 def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connection,
                           *,maximum_roots:int=20000,maximum_total_characters:int=50_000_000,
-                          publisher_url_prefix:str|None=None):
+                          publisher_url_prefix:str|None=None,
+                          _reviewed:dict|None=None):
     """Use current revision metadata only, fail closed on ambiguous summaries.
 
     This initial collection does NOT physically validate each original. Only
@@ -120,9 +137,12 @@ def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connec
                 "FROM originals WHERE status='complete'"
             ) if _url_in_scope(url,publisher_url_prefix=publisher_url_prefix)
         }
+    reviewed=(_review_snapshot(_native_registry_path(native_db))
+              if _reviewed is None else _reviewed)
     native_rows=native_db.execute("""
         SELECT f.relative_path_display,c.start_char,c.end_char,c.content_sha256,
-               r.representation_text,r.representation_text_sha256,r.generation_json
+               r.representation_text,r.representation_text_sha256,r.generation_json,
+               r.representation_id,f.id
         FROM filesystem_entries f
         JOIN content_chunks c ON c.filesystem_entry_id=f.id
         JOIN content_representations r ON r.chunk_id=c.chunk_id
@@ -133,7 +153,7 @@ def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connec
     candidates={}
     excluded={'historical_or_malformed':0,'oversized_root':0,'ambiguous_current_roots':0,
               'outside_requested_publisher_scope':0}
-    for path,start,end,chunksha,summary,textsha,rawgen in native_rows:
+    for path,start,end,chunksha,summary,textsha,rawgen,representation_id,file_id in native_rows:
         expected=revisions.get(path)
         if not expected:
             excluded[('outside_requested_publisher_scope'
@@ -157,9 +177,22 @@ def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connec
                 or hashlib.sha256(summary.encode('utf8')).hexdigest()!=textsha):
             excluded['historical_or_malformed']+=1
             continue
-        candidates.setdefault(path,[]).append((path,summary,expected[0],expected[1],textsha))
+        node_id=meta.get('node_id')
+        if (not isinstance(node_id,str) or not node_id
+                or not isinstance(representation_id,str) or not representation_id
+                or type(file_id) is not int or file_id<1):
+            excluded['historical_or_malformed']+=1
+            continue
+        key=(path,expected[0],expected[1],representation_id,textsha)
+        # Keep the original filename searchable, but never let the exact
+        # reviewed wrong generated root words enter the transient FTS index.
+        withheld=key in reviewed
+        candidates.setdefault(path,[]).append(
+            (path,'' if withheld else summary,expected[0],expected[1],
+             textsha,representation_id,node_id,file_id,withheld))
     rows=[]
     total_chars=0
+    withheld_roots=0
     for path,entries in sorted(candidates.items()):
         if len(entries)!=1:
             excluded['ambiguous_current_roots']+=1
@@ -169,6 +202,7 @@ def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connec
         if len(rows)>=maximum_roots or total_chars>maximum_total_characters:
             raise ValueError('current generated-summary corpus exceeds ephemeral safety bound')
         rows.append(record)
+        withheld_roots+=int(record[8])
     if not rows and publisher_url_prefix is None:
         raise ValueError('no current summary roots eligible for candidate discovery')
     return rows,{'native_root_rows_scanned':len(native_rows),
@@ -179,6 +213,7 @@ def current_summary_roots(source_map:sqlite3.Connection,native_db:sqlite3.Connec
                      "SELECT COUNT(*) FROM originals WHERE status='complete'"
                  ).fetchone()[0],
                  'metadata_revision_matched_roots':len(rows),
+                 'reviewed_root_texts_withheld_before_lexical_ranking':withheld_roots,
                  'indexed_summary_characters':total_chars,
                  'excluded':excluded,
                  'physical_original_bytes_rehashed_for_every_root':False}
@@ -218,11 +253,71 @@ def lexical_ranked_summary_candidates(rows,query,*,porter:bool=True,limit:int=80
              'derived_sha256_from_metadata':rows[docid-1][3],
              'native_root_summary_sha256':rows[docid-1][4],
              'lexical_rank_among_current_summary_roots':i,
-             'bm25_sort_only_not_probability':score}
+             'bm25_sort_only_not_probability':score,
+             **({'native_root_representation_id':rows[docid-1][5],
+                 'native_root_node_id':rows[docid-1][6],
+                 'native_original_file_id':rows[docid-1][7],
+                 'reviewed_root_text_withheld_title_only':rows[docid-1][8]}
+                if len(rows[docid-1])==9 else {})}
             for i,(docid,score) in enumerate(ranked,1)
         ]
     finally:
         db.close()
+
+
+def _recheck_ranked_root(native_db, candidate, graph):
+    """Tie the ranked words (or withheld-root identity) to the current graph."""
+    rows=native_db.execute("""
+        SELECT f.id,c.start_char,c.end_char,c.content_sha256,c.content_object_id,
+               r.representation_text,r.representation_text_sha256,r.generation_json
+        FROM filesystem_entries f
+        JOIN content_chunks c ON c.filesystem_entry_id=f.id
+        JOIN content_representations r ON r.chunk_id=c.chunk_id
+        WHERE f.entry_type='file' AND f.relative_path_display=?
+          AND r.representation_id=? AND c.collection_id LIKE '%:summary'
+          AND r.representation_kind='summary_long' AND r.prompt_version=?
+          AND r.analysis_status='complete'
+    """,(candidate['path'],candidate['native_root_representation_id'],PROMPT)).fetchall()
+    if len(rows)!=1:
+        raise ValueError('ranked native root identity changed')
+    fid,start,end,original,derived,text,textsha,generation=rows[0]
+    meta=json.loads(generation)
+    if (fid!=candidate['native_original_file_id'] or start!=0
+            or end!=graph['derived_chars_checked']
+            or original!=candidate['original_sha256_from_metadata']
+            or derived!='sha256:'+candidate['derived_sha256_from_metadata']
+            or textsha!=candidate['native_root_summary_sha256']
+            or not isinstance(text,str)
+            or hashlib.sha256(text.encode('utf8')).hexdigest()!=textsha
+            or not isinstance(meta,dict)
+            or meta.get('original_sha256')!=original
+            or meta.get('derived_sha256')!=candidate['derived_sha256_from_metadata']
+            or meta.get('summary_sha256')!=textsha
+            or meta.get('source_start_char')!=start
+            or meta.get('source_end_char')!=end
+            or meta.get('node_id')!=candidate['native_root_node_id']
+            or hashlib.sha256(candidate['native_root_node_id'].encode('utf8')).hexdigest()
+               !=graph['current_root_id_sha256']):
+        raise ValueError('ranked native root content or source revision changed')
+    return fid
+
+
+def _recheck_source_revision(source_map, ledger, candidate, publisher_url_prefix):
+    path=candidate['path']
+    approved=candidate['original_sha256_from_metadata']
+    if read_approved_revision(ledger,path)!=approved:
+        raise ValueError('approved acquisition receipt changed during physical source check')
+    rows=source_map.execute(
+        "SELECT original_url,status,source_sha256,derived_sha256 FROM originals "
+        "WHERE source_path=?",(path,),
+    ).fetchall()
+    if (len(rows)!=1 or rows[0][1]!='complete'
+            or rows[0][2]!=approved
+            or rows[0][3]!=candidate['derived_sha256_from_metadata']
+            or (publisher_url_prefix is not None
+                and not _url_in_scope(rows[0][0],publisher_url_prefix=publisher_url_prefix))):
+        raise ValueError('publisher URL scope or current source revision changed during original check')
+    return rows[0][0]
 
 
 def verified_original_discovery(
@@ -239,12 +334,16 @@ def verified_original_discovery(
             or type(max_scan) is not int or not limit<=max_scan<=100):
         raise ValueError('invalid bounded current-original result count')
     publisher_url_prefix=validate_publisher_url_prefix(publisher_url_prefix)
+    registry=_native_registry_path(native_db)
+    reviewed=_review_snapshot(registry)
     rows,coverage=current_summary_roots(
         source_map,native_db,publisher_url_prefix=publisher_url_prefix,
+        _reviewed=reviewed,
     )
     ranked=lexical_ranked_summary_candidates(rows,query,porter=porter,limit=max_scan)
     accepted=[]
     rejected=[]
+    accepted_roots=[]
     for candidate in ranked:
         try:
             path=candidate['path']
@@ -262,32 +361,36 @@ def verified_original_discovery(
                     or graph['derived_original_sha256_reverified']!=candidate['derived_sha256_from_metadata']
                     or graph['current_native_summary_nodes_fully_verified']<1):
                 raise ValueError('original or native summary revision not verified')
-            if read_approved_revision(ledger,path)!=approved:
-                raise ValueError('approved acquisition receipt changed during physical source check')
-            url_records=source_map.execute(
-                "SELECT original_url,status,source_sha256,derived_sha256 FROM originals "
-                "WHERE source_path=?",(path,),
-            ).fetchall()
-            if (len(url_records)!=1 or url_records[0][1]!='complete'
-                    or url_records[0][2]!=approved
-                    or url_records[0][3]!=candidate['derived_sha256_from_metadata']
-                    or (publisher_url_prefix is not None and
-                        not _url_in_scope(url_records[0][0],
-                                          publisher_url_prefix=publisher_url_prefix))):
-                raise ValueError('publisher URL scope or current source revision changed during original check')
+            url=_recheck_source_revision(source_map,ledger,candidate,publisher_url_prefix)
+            fid=_recheck_ranked_root(native_db,candidate,graph)
+            corrections=[]
+            if candidate['reviewed_root_text_withheld_title_only']:
+                key=(path,approved,candidate['derived_sha256_from_metadata'],
+                     candidate['native_root_representation_id'],candidate['native_root_summary_sha256'])
+                corrections=recheck_reviewed_source_corrections(
+                    native_db,reviewed,{key},[{'original_path':path,
+                    'original_sha256':approved,'filesystem_entry_id':fid}])
+                if len(corrections)!=1:
+                    raise ValueError('withheld root correction could not be rechecked')
             # A valid source identity and summary graph are NOT evidence that
             # this source actually supports the user's proposition.
             accepted.append({
                 'original_path':path,
-                'source_map_publisher_url_rechecked':url_records[0][0],
+                'source_map_publisher_url_rechecked':url,
                 'requested_publisher_url_prefix_matched': (
                     publisher_url_prefix is None or
-                    _url_in_scope(url_records[0][0],
+                    _url_in_scope(url,
                                   publisher_url_prefix=publisher_url_prefix)
                 ),
                 'original_sha256_reverified':approved,
                 'derived_sha256_reverified':graph['derived_original_sha256_reverified'],
                 'native_root_summary_sha256_metadata':candidate['native_root_summary_sha256'],
+                'reviewed_root_text_withheld_title_only':candidate['reviewed_root_text_withheld_title_only'],
+                'ranking_text_scope':('original_filename_only_reviewed_root_withheld'
+                                      if candidate['reviewed_root_text_withheld_title_only']
+                                      else 'original_filename_and_generated_summary'),
+                'reviewed_original_source_corrections':corrections,
+                'ranked_native_root_identity_rechecked':True,
                 'lexical_rank_among_current_summary_roots':candidate['lexical_rank_among_current_summary_roots'],
                 'bm25_sort_only_not_probability':candidate['bm25_sort_only_not_probability'],
                 'all_current_native_summary_nodes_verified':graph['current_native_summary_nodes_fully_verified'],
@@ -296,6 +399,7 @@ def verified_original_discovery(
                 'source_citable_passage_verified_by_this_discovery':False,
                 'summary_words_only_locate_original_not_factual_proof':True,
             })
+            accepted_roots.append((candidate,graph,url))
             if len(accepted)>=limit:break
         except (ValueError,sqlite3.Error,OSError,KeyError) as exc:
             rejected.append({
@@ -303,8 +407,18 @@ def verified_original_discovery(
                 'reason_type':type(exc).__name__,
                 'candidate_dropped_without_original_proof':True,
             })
+    # A registry or selected root that changes during ranking invalidates
+    # the result rather than resurfacing a newly reviewed or stale summary.
+    for candidate,graph,url in accepted_roots:
+        if _recheck_source_revision(source_map,ledger,candidate,publisher_url_prefix)!=url:
+            raise ValueError('ranked original publisher URL changed during lexical discovery')
+        _recheck_ranked_root(native_db,candidate,graph)
+    if _review_snapshot(registry)!=reviewed:
+        raise ValueError('reviewed summary registry changed during lexical discovery')
     return {
         'schema':_SCHEMA,
+        'reviewed_summary_registry_rechecked_after_ranking':True,
+        'reviewed_summary_exclusion_policy':'exact_current_root_identity_filename_navigation_preserved',
         'query_sha256':hashlib.sha256(query.encode('utf8')).hexdigest(),
         'created_utc':datetime.now(timezone.utc).isoformat(),
         'lexical_tokenizer':('porter' if porter else 'unicode61'),

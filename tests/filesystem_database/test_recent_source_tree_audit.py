@@ -34,7 +34,7 @@ class RecursiveTreeOriginalProofTests(unittest.TestCase):
         self.d_sha=sha(der.read_bytes())
         self.receipts={self.path:self.o_sha}
         self.sm=sqlite3.connect(':memory:')
-        self.db=sqlite3.connect(':memory:')
+        self.db=sqlite3.connect(root/'native.sqlite3')
         self.addCleanup(self.sm.close);self.addCleanup(self.db.close)
         self.sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,status TEXT,original_bytes INTEGER)')
         self.sm.execute('INSERT INTO originals VALUES (?,?,?,?,?,?)',(self.path,self.o_sha,self.d_sha,self.dpath,'complete',orig.stat().st_size))
@@ -42,8 +42,8 @@ class RecursiveTreeOriginalProofTests(unittest.TestCase):
         self.sm.execute('UPDATE originals SET original_url=?',('https://docs.example.org/manual/en/4.5/papers/original.html',))
         self.db.execute('CREATE TABLE filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT)')
         self.db.execute('INSERT INTO filesystem_entries VALUES(?,?,?)',(7,self.path,'file'))
-        self.db.execute('CREATE TABLE content_chunks(chunk_id TEXT,filesystem_entry_id INTEGER,collection_id TEXT,start_char INTEGER,end_char INTEGER,text_sha256 TEXT,content_sha256 TEXT)')
-        self.db.execute('CREATE TABLE content_representations(chunk_id TEXT,prompt_version TEXT,analysis_status TEXT,representation_kind TEXT,representation_text TEXT,representation_text_sha256 TEXT,embedding_blob BLOB,embedding_sha256 TEXT,generation_json TEXT,embedding_model TEXT,embedding_dimension INTEGER,embedding_dtype TEXT,embedding_norm REAL)')
+        self.db.execute('CREATE TABLE content_chunks(chunk_id TEXT,filesystem_entry_id INTEGER,collection_id TEXT,start_char INTEGER,end_char INTEGER,text_sha256 TEXT,content_sha256 TEXT,content_object_id TEXT)')
+        self.db.execute('CREATE TABLE content_representations(chunk_id TEXT,prompt_version TEXT,analysis_status TEXT,representation_kind TEXT,representation_text TEXT,representation_text_sha256 TEXT,embedding_blob BLOB,embedding_sha256 TEXT,generation_json TEXT,embedding_model TEXT,embedding_dimension INTEGER,embedding_dtype TEXT,embedding_norm REAL,representation_id TEXT)')
         cut=len(self.text)//2
         self.add_node('leaf1',0,cut,'summary',0,[])
         self.add_node('leaf2',cut,len(self.text),'summary',0,[])
@@ -56,11 +56,11 @@ class RecursiveTreeOriginalProofTests(unittest.TestCase):
            'source_tree_sha256':derived or self.d_sha,'source_start_char':start,'source_end_char':end,
            'source_passage_sha256':sha(self.text[start:end].encode()),'summary_sha256':sha(text.encode()),
            'node_id':name,'summary_level':level,'children':children}
-        self.db.execute('INSERT INTO content_chunks VALUES (?,?,?,?,?,?,?)',(
-            name,7,'native:summary',start,end,sha(self.text[start:end].encode()),origin or self.o_sha))
-        self.db.execute('INSERT INTO content_representations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(
+        self.db.execute('INSERT INTO content_chunks VALUES (?,?,?,?,?,?,?,?)',(
+            name,7,'native:summary',start,end,sha(self.text[start:end].encode()),origin or self.o_sha,'sha256:'+(derived or self.d_sha)))
+        self.db.execute('INSERT INTO content_representations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(
             name,'kmd-hierarchical-source-summary-v1','complete',kind,text,sha(text.encode()),embed,sha(embed),json.dumps(g),
-            'independent-test-embedding',20,'float16',1.0))
+            'independent-test-embedding',20,'float16',1.0,'representation-'+name))
 
     def check(self,**options):
         return audit_current_source_tree(original_path=options.pop('original_path',self.path),
@@ -459,6 +459,124 @@ class RecursiveTreeOriginalProofTests(unittest.TestCase):
                 self.assertEqual([],roots)
                 self.assertTrue(metadata['empty_requested_url_scope'])
                 self.assertEqual(1,metadata['excluded']['outside_requested_publisher_scope'])
+
+    def _lexical_fixture(self):
+        ledger=self.original_root/'_management/status.json'
+        ledger.parent.mkdir()
+        ledger.write_text(json.dumps({'items':[
+            {'path':self.path,'status':'complete','sha256':self.o_sha}]}))
+        return dict(source_map=self.sm,native_db=self.db,
+                    original_root=self.original_root,derived_root=self.derivative_root,
+                    ledger=ledger,limit=1)
+
+    def _reviewed_root_fixture(self):
+        # Actual adjacent registry and source review file, not a mocked
+        # exclusion decision. The fixture's original is synthetic.
+        self.update_generation('root',lambda g:g.update(node_id='summary:root'))
+        digest=self.db.execute("SELECT representation_text_sha256 FROM content_representations "
+                               "WHERE chunk_id='root'").fetchone()[0]
+        base=self.original_root.parent
+        proof=base/'search-audit'/'review.json'
+        proof.parent.mkdir()
+        proof.write_text(json.dumps({
+            'publisher_original_sha256':self.o_sha,
+            'derived_sha256':self.d_sha,
+            'incorrect_existing_native_summary_sha256':digest,
+            'incorrect_existing_native_summary_node_id':'summary:root',
+            'source_specific_corrected_statement':'Synthetic fixture: consult the original statement.',
+            'original_physical_pdf_page':1,
+            'original_physical_file_bytes_rehashed':True,
+            'source_row_receipts':[{'exact_source_text':'Synthetic review line',
+                'line_sha256':sha(b'Synthetic review line')}],
+        }))
+        registry=base/'summary-claim-exclusions.json'
+        registry.write_text(json.dumps({
+            'schema':'kmd.reviewed_generated_summary_exclusions.v1',
+            'entries':[{'original_path':self.path,'original_sha256':self.o_sha,
+                'derived_sha256':self.d_sha,'summary_sha256':digest,
+                'summary_node_id':'summary:root',
+                'native_representation_id':'representation-root',
+                'original_review_path':str(proof),
+                'original_review_sha256':sha(proof.read_bytes())}]}))
+        return registry
+
+    def _replace_root_text(self,text):
+        digest=sha(text.encode())
+        self.db.execute("UPDATE content_representations SET representation_text=?,"
+                        "representation_text_sha256=? WHERE chunk_id='root'",(text,digest))
+        self.update_generation('root',lambda g:g.update(summary_sha256=digest))
+
+    def test_exact_reviewed_root_words_withheld_but_original_filename_still_searchable(self):
+        from scripts.raspi_source_verified_summary_discovery import (
+            current_summary_roots,verified_original_discovery)
+        kwargs=self._lexical_fixture()
+        self._reviewed_root_fixture()
+        before=self.db.total_changes
+        roots,coverage=current_summary_roots(self.sm,self.db)
+        self.assertEqual(1,len(roots))
+        self.assertEqual('',roots[0][1])
+        self.assertEqual(1,coverage['reviewed_root_texts_withheld_before_lexical_ranking'])
+        self.assertEqual([],verified_original_discovery(query='summary',**kwargs)['candidates'])
+        report=verified_original_discovery(query='original.html',**kwargs)
+        self.assertEqual(1,len(report['candidates']))
+        hit=report['candidates'][0]
+        self.assertTrue(hit['reviewed_root_text_withheld_title_only'])
+        self.assertEqual('original_filename_only_reviewed_root_withheld',hit['ranking_text_scope'])
+        self.assertTrue(hit['ranked_native_root_identity_rechecked'])
+        self.assertEqual(1,len(hit['reviewed_original_source_corrections']))
+        self.assertTrue(hit['reviewed_original_source_corrections'][0]['reviewed_bad_representation_rechecked_after_ranking'])
+        self.assertEqual(self.o_sha,hit['original_sha256_reverified'])
+        self.assertFalse(hit['source_citable_passage_verified_by_this_discovery'])
+        self.assertEqual(before,self.db.total_changes)
+
+    def test_reviewed_old_text_does_not_hide_changed_valid_root(self):
+        from scripts.raspi_source_verified_summary_discovery import verified_original_discovery
+        kwargs=self._lexical_fixture()
+        self._reviewed_root_fixture()
+        self._replace_root_text('Updated current corrected summary about spectral calibration')
+        report=verified_original_discovery(query='spectral calibration',**kwargs)
+        self.assertEqual(0,report['search_metadata_coverage']['reviewed_root_texts_withheld_before_lexical_ranking'])
+        self.assertEqual(1,len(report['candidates']))
+        self.assertFalse(report['candidates'][0]['reviewed_root_text_withheld_title_only'])
+        self.assertEqual([],report['candidates'][0]['reviewed_original_source_corrections'])
+
+    def test_invalid_installed_review_registry_fails_closed_before_ranking(self):
+        from scripts.raspi_source_verified_summary_discovery import verified_original_discovery
+        kwargs=self._lexical_fixture()
+        registry=self._reviewed_root_fixture()
+        registry.write_text('broken registry')
+        with self.assertRaisesRegex(ValueError,'invalid reviewed summary'):
+            verified_original_discovery(query='original',**kwargs)
+
+    def test_registry_changed_during_ranking_fails_closed_even_without_hits(self):
+        from unittest.mock import patch
+        from scripts.raspi_source_verified_summary_discovery import (
+            verified_original_discovery,lexical_ranked_summary_candidates)
+        kwargs=self._lexical_fixture()
+        registry=self._reviewed_root_fixture()
+        def changed(*args,**kw):
+            result=lexical_ranked_summary_candidates(*args,**kw)
+            registry.write_text(json.dumps({'schema':'kmd.reviewed_generated_summary_exclusions.v1',
+                                            'entries':[]}))
+            return result
+        with patch('scripts.raspi_source_verified_summary_discovery.lexical_ranked_summary_candidates',
+                   side_effect=changed):
+            with self.assertRaisesRegex(ValueError,'registry changed'):
+                verified_original_discovery(query='summary',**kwargs)
+
+    def test_ranked_root_changed_after_graph_verification_is_not_returned(self):
+        from unittest.mock import patch
+        from scripts.raspi_source_verified_summary_discovery import verified_original_discovery
+        kwargs=self._lexical_fixture()
+        def changed(**kw):
+            proof=audit_current_source_tree(**kw)
+            self._replace_root_text('New valid root with a different semantic claim')
+            return proof
+        with patch('scripts.raspi_source_verified_summary_discovery.audit_current_source_tree',
+                   side_effect=changed):
+            report=verified_original_discovery(query='summary',**kwargs)
+        self.assertEqual([],report['candidates'])
+        self.assertEqual(1,len(report['unverified_candidates_dropped']))
 
 
 if __name__=='__main__':

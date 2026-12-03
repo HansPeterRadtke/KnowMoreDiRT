@@ -731,6 +731,29 @@ another FileDB or treat an excerpt as a complete, physically validated
 PDF source citation. See the November twenty-first evidence and CLI
 notes in docs/kmd-retrieval-drift-benchmark-2026-11-20.md.
 
+### Reviewed-root safeguards for keyword summary navigation
+
+The optional source-verified lexical summary discovery operator
+(`scripts/raspi_source_verified_summary_discovery.py`, also used by the paired
+and three-channel discovery operators) loads the same private exact
+source-revision review registry located beside the opened native FileDB.
+It withholds only the matching reviewed generated root's text from the
+transient full-text ranking index. Its original filename remains a navigation
+candidate and the publisher original remains unchanged and accessible.
+A title-only hit is explicitly identified; any attached reviewed correction
+is previously verified source context, not a new factual answer or quote.
+A changed root with a different text digest is not suppressed by an old review.
+
+Every returned candidate still receives its original and derivative byte
+proof, full recursive summary graph proof and a recheck of the precise native
+root used during ranking. The current source revision and acquisition receipt
+are rechecked before return. Malformed review records and a registry change
+during the search fail closed. These are point-in-time cross-store checks,
+not an atomic cross-database generation. The coverage field
+`reviewed_root_texts_withheld_before_lexical_ranking` counts excluded root
+texts, not excluded original documents. The operator neither edits the
+original index nor invokes models.
+
 ### Frozen dual-channel candidate recall audit (November 21)
 
 `scripts/raspi_dual_channel_gold_audit.py` independently replays the stored

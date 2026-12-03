@@ -103,6 +103,30 @@ native graph SHA verification, with no writer or model request. The tested
 isolated-lock result does not imply every possible production lock will
 clear inside the wait bound.
 
+### Exact reviewed generated-root text withholding
+
+The adjacent native FileDB's private `summary-claim-exclusions.json` is
+also applied to this optional lexical channel. The registry and its
+protected original-review evidence are validated before ranking. Only a
+matching original path, publisher SHA, derivative SHA, native
+representation ID and generated root text SHA causes that root's text to
+be withheld from the in-memory full-text index. A reviewed child alone
+does not exclude a different root. A newly revised root with a different
+digest is not hidden by a stale review. The original filename remains a
+navigation candidate; an original-body search remains independently
+available.
+
+A returned title-only candidate identifies its ranking scope and attaches
+the previously source-reviewed correction, rechecking the native
+representation and its exact original identity. That correction is not
+a fresh source-page quote, model answer or reproduction. Other roots
+retain their normal lexical ranking inputs. Every accepted root's exact
+native identity, original/derivative revision and acquisition receipt
+are rechecked before return, and a changed or malformed review registry
+fails closed. See `reviewed_root_texts_withheld_before_lexical_ranking`
+in coverage, and `reviewed_root_text_withheld_title_only` on each
+returned candidate.
+
 This check is point-in-time. It does not pin an immutable cross-database
 generation against another writer acting after verification. As with any
 search over summaries, a relevant-looking result can be misleading, so read
