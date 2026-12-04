@@ -20,7 +20,7 @@ from .large_original_source_lookup import (
 from .pdf_source_navigation import role_annotated_publisher_result
 from .source_review_audit import safe_file, sha_file
 from .verified_pdf_neighbor_context import (
-    PhysicalPdfPageContextUnavailable, verified_page_neighbors,
+    PhysicalPdfPageContextUnavailable, verified_page_neighbors, has_unreadable_pdf_glyphs,
 )
 
 MAX_QUERIES = 2
@@ -149,7 +149,7 @@ def _checked_context(context, center, radius, expected_sha, anchors):
                 raise ValueError("unavailable center or fabricated adjacent text")
             continue
         if (status != "verified_original_page_text" or not isinstance(body, str)
-                or not body.strip() or len(body) > 18000
+                or not body.strip() or len(body) > 18000 or has_unreadable_pdf_glyphs(body)
                 or row.get("extracted_text_sha256") != _digest(body)
                 or row.get("text_characters") != len(body)
                 or not _is_sha(row.get("physical_page_poppler_sha256"))
@@ -188,6 +188,7 @@ def _checked_reading_order(context, layout, page):
             raise ValueError("unavailable reading-order page has fabricated text")
     elif (alt.get("status") != "same_physical_page_alternate_reading_order_text"
             or not isinstance(body, str) or not body.strip() or len(body) > 18000
+            or has_unreadable_pdf_glyphs(body)
             or alt.get("reading_order_poppler_sha256") != _digest(body)
             or alt.get("extracted_text_sha256") != _digest(body)
             or alt.get("text_characters") != len(body)

@@ -34,6 +34,12 @@ def context(body):
                 "extracted_page_text":body}}}
 
 class PagePassagesTests(unittest.TestCase):
+    def test_consistent_hash_does_not_make_damaged_reading_order_usable(self):
+        for bad in ("\ufffd","\x00"):
+            c=context("A measurement of "+bad+" percent is reported.")
+            with self.assertRaisesRegex(ValueError,"reading-order text digest mismatch"):
+                reading_order_page_passages(c,"measurement percent")
+
     def test_exact_contiguous_source_span_and_numeric_context(self):
         body=("Prior conditions are different. \nThe measured improvement was 52.00% "
               "under protocol B, not under protocol A. This does not establish an average. "

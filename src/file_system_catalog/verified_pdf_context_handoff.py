@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from .verified_pdf_neighbor_context import has_unreadable_pdf_glyphs
+
 HEX=re.compile(r'[0-9a-f]{64}\Z')
 
 
@@ -124,6 +126,11 @@ def bind_original_pdf_context_to_source_evidence(anchor:dict,page_context:dict)-
     center=[v for v in pages if v.get('physical_page')==anchor['physical_pdf_page']]
     if (len(center)!=1 or center[0].get('physical_page_poppler_sha256')!=anchor['physical_pdf_page_text_sha256']):
         raise ValueError('physical PDF page text digest diverges across source/evidence operators')
+    # Refuse stale or injected complete-page text containing corrupt glyphs,
+    # even if a matching earlier excerpt/page digest was supplied.
+    if any(isinstance(v.get('extracted_page_text'),str)
+           and has_unreadable_pdf_glyphs(v['extracted_page_text']) for v in pages):
+        raise ValueError('original PDF page context contains unreadable glyphs')
     if 'optional_center_reading_order_projection' in block:
         alternate=block['optional_center_reading_order_projection']
         if (not isinstance(alternate,dict)
@@ -136,7 +143,7 @@ def bind_original_pdf_context_to_source_evidence(anchor:dict,page_context:dict)-
         status=alternate.get('status')
         body=alternate.get('extracted_page_text')
         if status=='same_physical_page_alternate_reading_order_text':
-            if not isinstance(body,str) or not body.strip() or len(body)>18000:
+            if not isinstance(body,str) or not body.strip() or len(body)>18000 or has_unreadable_pdf_glyphs(body):
                 raise ValueError('alternate reading-order text is invalid or oversized')
             digest=hashlib.sha256(body.encode('utf8')).hexdigest()
             contiguous=' '.join(anchor['source_excerpt'].split()) in ' '.join(body.split())

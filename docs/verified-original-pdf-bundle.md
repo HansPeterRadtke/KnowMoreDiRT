@@ -38,6 +38,19 @@ omissions, unavailable pages, and queries without verified centers are
 explicit. Page text is not clipped to conceal missing qualifiers. The
 physical pages remain separate rather than being spliced into a quote.
 
+Complete-page layout and alternate text now fail closed on Unicode
+replacement characters and invalid non-layout control glyphs, including
+a single damaged glyph. A damaged center cannot supply complete textual
+context; a damaged neighbor remains an explicit unavailable page with
+its physical number and extraction digest. A clean layout remains usable
+if only the alternate reading order fails. The verified bundle and
+reading-order window validators also refuse a stale or injected damaged
+text body even when its digest is internally consistent. This conservative
+policy does not establish that all remaining glyphs or formulas are correct,
+and may withhold a page that deliberately prints a replacement character.
+Use original visual inspection for the affected content. Native indexing,
+metadata navigation and ordinary original-file search are unchanged.
+
 For multi-column documents, `--include-reading-order` optionally retains
 a separate Poppler default-reading-order extraction of each returned
 usable layout page. It rechecks the same physical page and layout digest

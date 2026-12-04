@@ -164,6 +164,34 @@ class VerifiedPdfPhysicalNeighborsTests(unittest.TestCase):
             with self.assertRaises(PhysicalPdfPageContextUnavailable):
                 verified_page_neighbors(self.pdf,self.sha,requested_page=2,neighbor_radius=0)
 
+    def test_even_one_unreadable_glyph_refuses_complete_center_and_marks_neighbor_unknown(self):
+        for bad in ("\ufffd", "\x00", "\x0b", "\x1f"):
+            with self.subTest(bad=repr(bad)):
+                self.pages[2]=("Valid prose; equation x "+bad+" y.").encode()
+                with mock.patch('file_system_catalog.verified_pdf_neighbor_context._poppler',side_effect=self.poppler):
+                    with self.assertRaisesRegex(PhysicalPdfPageContextUnavailable,'unreadable glyphs'):
+                        verified_page_neighbors(self.pdf,self.sha,requested_page=2,neighbor_radius=0)
+                    r=verified_page_neighbors(self.pdf,self.sha,requested_page=1,neighbor_radius=1)
+                self.assertEqual(1,r['unavailable_neighbor_text_pages'])
+                self.assertEqual('adjacent_original_pdf_page_text_unavailable',r['pages'][1]['status'])
+                self.assertIsNone(r['pages'][1]['extracted_page_text'])
+                self.assertEqual(hashlib.sha256(self.pages[2]).hexdigest(),r['pages'][1]['physical_page_poppler_sha256'])
+                self.assertTrue(r['pages'][1]['requires_original_pdf_visual_or_authorized_ocr_review'])
+
+    def test_bad_alternate_glyph_never_poison_clean_layout(self):
+        for bad in ("\ufffd", "\x00"):
+            def extractor(cmd,fd,deadline):
+                if cmd[0]=='/usr/bin/pdftotext' and '-layout' not in cmd:
+                    return ("Alternative "+bad+" text.").encode()
+                return self.poppler(cmd,fd,deadline)
+            with mock.patch('file_system_catalog.verified_pdf_neighbor_context._poppler',side_effect=extractor):
+                r=verified_page_neighbors(self.pdf,self.sha,requested_page=2,neighbor_radius=0,include_center_reading_order=True)
+            self.assertEqual('verified_original_page_text',r['pages'][0]['status'])
+            a=r['optional_center_reading_order_projection']
+            self.assertEqual('center_reading_order_text_unavailable',a['status'])
+            self.assertIn('unreadable glyphs',a['reason'])
+            self.assertIsNone(a['extracted_page_text'])
+
     def test_full_long_layout_page_preserves_non_whitespace_and_line_boundaries_without_truncation(self):
         self.pages[2]=(b'SOURCE CLAIM: hypothetical scenario only\n'
                        + b' '*19000 + b'\nLATER RETRACTION: not an actual law.\n')

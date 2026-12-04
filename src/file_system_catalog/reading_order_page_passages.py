@@ -16,6 +16,7 @@ import re
 import sqlite3
 
 from .hybrid_search import lexical_token_spans, query_terms
+from .verified_pdf_neighbor_context import has_unreadable_pdf_glyphs
 
 _SHA=re.compile(r"[0-9a-f]{64}\Z")
 _END=re.compile(r"[.!?]+[\"'”’)\]]{0,3}(?=\s|$)")
@@ -77,6 +78,7 @@ def _page_context(context:dict)->tuple[dict,int,str,str,str]:
         raise ValueError("verified complete reading-order projection required")
     body=alt.get("extracted_page_text")
     if (not isinstance(body,str) or not 1<=len(body)<=_MAX_PAGE or not body.strip()
+            or has_unreadable_pdf_glyphs(body)
             or _sha(body)!=alt["reading_order_poppler_sha256"]):
         raise ValueError("current physical page reading-order text digest mismatch")
     return src,page," ".join(body.split()),layout_sha,alt["reading_order_poppler_sha256"]

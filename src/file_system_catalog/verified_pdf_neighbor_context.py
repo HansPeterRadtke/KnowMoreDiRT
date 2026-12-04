@@ -21,6 +21,13 @@ from .publisher_pdf_page import _poppler
 PAGE_COUNT = re.compile(rb"(?m)^Pages:[ \t]+([1-9][0-9]{0,5})[ \t]*$")
 _MAX_CHARACTERS=18000
 _MAX_SECONDS=23
+# Match the bounded reading-order document locator: preserve ordinary
+# layout whitespace, but never attest unreadable glyphs as full-page text.
+_BAD_PDF_GLYPH = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\ufffd]")
+
+
+def has_unreadable_pdf_glyphs(body: str) -> bool:
+    return _BAD_PDF_GLYPH.search(body) is not None
 
 
 class PhysicalPdfPageContextUnavailable(ValueError):
@@ -44,8 +51,10 @@ def _center_reading_order_projection(raw:bytes|None,*,page:int,layout_sha256:str
     else:
         try:body=raw.decode('utf-8',errors='strict')
         except UnicodeDecodeError:reason='reading-order extraction is not valid UTF-8'
-        if reason is None and (not body.strip() or body.count('\x00')>=12):
+        if reason is None and not body.strip():
             reason='reading-order extraction has no usable text'
+        if reason is None and has_unreadable_pdf_glyphs(body):
+            reason='reading-order extraction contains unreadable glyphs; visual verification required'
         if reason is None and len(body)>max_characters:
             reason='reading-order extraction exceeds bounded context; no silent truncation'
     if reason is not None:
@@ -112,8 +121,10 @@ def verified_page_neighbors(pdf:Path,expected_sha256:str,*,
                 except UnicodeDecodeError:
                     unavailable='original PDF page is not valid extracted UTF-8'
                     body=''
-            if unavailable is None and (not body.strip() or body.count('\x00')>=12):
+            if unavailable is None and not body.strip():
                 unavailable='original PDF physical page lacks usable text (OCR/visual inspection separately required)'
+            if unavailable is None and has_unreadable_pdf_glyphs(body):
+                unavailable='original PDF physical page contains unreadable glyphs (visual inspection separately required)'
             if unavailable is not None:
                 if page==requested_page:
                     raise PhysicalPdfPageContextUnavailable(unavailable)
@@ -201,4 +212,5 @@ def verified_page_neighbors(pdf:Path,expected_sha256:str,*,
                        'non-whitespace text or line boundaries; original visual column alignment then requires direct PDF inspection. '
                        'A source may quote, negate, hypothesize, retract or supersede claims on another page. '
                        'A separately listed neighboring physical page may have no usable text; its contents remain unknown unless visually inspected. '
+                       'Replacement glyphs or invalid non-layout controls are not supplied as complete verified page text. '
                        'Read their governing context, publication status and visuals; do not assert a real-world fact solely from matched text.')}

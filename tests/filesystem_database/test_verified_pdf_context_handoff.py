@@ -147,6 +147,17 @@ class VerifiedPhysicalPageHandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'digest diverges'):
             bind_original_pdf_context_to_source_evidence(a,wrong)
 
+    def test_unreadable_context_not_promoted_even_with_matching_source_identity(self):
+        a=verified_physical_page_candidate(self.payload,self.path)
+        good={'source':{'original_path':self.path,'original_sha256':'a'*64,'current_derived_sha256':'b'*64},
+              'source_map_revision_reverified_after_physical_page_extraction':True,
+              'physical_pages':{'original_pdf_sha256':'a'*64,'requested_center_physical_page':2,
+                   'required_center_excerpt_verified':True,
+                   'pages':[{'physical_page':2,'physical_page_poppler_sha256':self.page_sha,
+                             'extracted_page_text':'Primary source benchmark example. \ufffd'}]}}
+        with self.assertRaisesRegex(ValueError,'unreadable glyphs'):
+            bind_original_pdf_context_to_source_evidence(a,good)
+
     def test_equal_physical_page_cannot_mask_replaced_original_or_derivative(self):
         anchor=verified_physical_page_candidate(self.payload,self.path)
         self.assertEqual('a'*64,anchor['original_sha256'])

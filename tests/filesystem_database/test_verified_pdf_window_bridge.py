@@ -49,6 +49,11 @@ class VerifiedPageExpansionTests(TestCase):
             page_budget=budget,snippet_characters=200,
             read_context=lambda path,page:contexts[path,page])
 
+    def test_consistent_damaged_layout_digest_is_not_a_verified_window(self):
+        doc,c=fixture(layout="Private method. The measurement applies to scenario A only. Formula x \ufffd y.")
+        with self.assertRaisesRegex(ValueError,"fresh physical page"):
+            self.expand([doc],{("approved/paper.pdf",3):c})
+
     def test_deduplicated_pages_round_robin_preserves_originals(self):
         a,ca=fixture()
         b,cb=fixture(page=4)

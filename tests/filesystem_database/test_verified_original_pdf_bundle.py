@@ -97,6 +97,38 @@ class OriginalBundleTests(unittest.TestCase):
         self.assertIsNone(x["returned_context_pages"][0]["extracted_page_text"])
         self.assertFalse(x["all_requested_context_pages_have_usable_text"])
 
+    def test_corrupted_neighbor_remains_unknown_and_clean_centers_work(self):
+        self.pages[1]=b"Valid prose containing a corrupt "+bytes.fromhex("efbfbd")+b" glyph."
+        r=self.run_bundle(include_reading_order=True)
+        page=r["returned_context_pages"][0]
+        self.assertEqual("adjacent_original_pdf_page_text_unavailable",page["status"])
+        self.assertIsNone(page["extracted_page_text"])
+        self.assertTrue(r["all_queries_have_verified_center_context"])
+        self.assertFalse(r["all_requested_context_pages_have_usable_text"])
+
+    def test_consistent_digest_cannot_upgrade_damaged_layout_or_alternate(self):
+        def mutate(*args, **kw):
+            r=verified_page_neighbors(*args, **kw)
+            page=next(x for x in r["pages"] if x["physical_page"]==kw["requested_page"])
+            body=page["extracted_page_text"]+"\ufffd"
+            page.update(extracted_page_text=body,extracted_text_sha256=hashlib.sha256(body.encode()).hexdigest(),
+                        text_characters=len(body),physical_page_poppler_sha256=hashlib.sha256(body.encode()).hexdigest())
+            return r
+        with patch.object(bundle,"verified_page_neighbors",side_effect=mutate):
+            with self.assertRaisesRegex(ValueError,"physical page text or digest"):
+                self.run_bundle()
+        def bad_alt(*args, **kw):
+            r=verified_page_neighbors(*args, **kw)
+            if kw.get("include_center_reading_order"):
+                a=r["optional_center_reading_order_projection"]
+                body=a["extracted_page_text"]+"\ufffd"
+                digest=hashlib.sha256(body.encode()).hexdigest()
+                a.update(extracted_page_text=body,extracted_text_sha256=digest,reading_order_poppler_sha256=digest,text_characters=len(body))
+            return r
+        with patch.object(bundle,"verified_page_neighbors",side_effect=bad_alt):
+            with self.assertRaisesRegex(ValueError,"alternate reading-order text digest"):
+                self.run_bundle(include_reading_order=True)
+
     def test_unavailable_center_is_explicit(self):
         def read(*args, **kw):
             if kw["requested_page"] == 2:

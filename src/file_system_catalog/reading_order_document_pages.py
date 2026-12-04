@@ -21,10 +21,11 @@ from .publisher_pdf_page import _poppler
 from .reading_order_page_passages import (
     _numeric_keys, _page_context, _porter_tokens, _rank_normalized_reading_order_text,
 )
-from .verified_pdf_neighbor_context import PhysicalPdfPageContextUnavailable, PAGE_COUNT
+from .verified_pdf_neighbor_context import (
+    PhysicalPdfPageContextUnavailable, PAGE_COUNT, has_unreadable_pdf_glyphs,
+)
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
-_BAD_GLYPH = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\ufffd]")
 MAX_ORIGINAL_BYTES = 32 * 1024 * 1024
 MAX_PAGES = 64
 MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -101,7 +102,7 @@ def _page_record(data: bytes, page: int) -> dict:
         body=data.decode("utf-8","strict")
     except UnicodeDecodeError:
         return {**entry,"status":"invalid_utf8","text":None}
-    if _BAD_GLYPH.search(body):
+    if has_unreadable_pdf_glyphs(body):
         return {**entry,"status":"invalid_glyphs","text":None}
     if len(body)>MAX_PAGE_CHARS:
         return {**entry,"status":"page_text_exceeds_bound","text":None}
@@ -234,7 +235,7 @@ def rank_document_page_candidates(scan: dict, query: str, *, top_pages: int=5,
             unavailable.append({"physical_page":page,"status":entry["status"]})
             continue
         if (not isinstance(text,str) or not text.strip() or len(text)>MAX_PAGE_CHARS
-                or _BAD_GLYPH.search(text)
+                or has_unreadable_pdf_glyphs(text)
                 or _sha(text.encode("utf-8"))!=entry["reading_order_page_sha256"]):
             raise ValueError("machine page text differs from exact scan identity")
         total+=len(text.encode("utf-8"))

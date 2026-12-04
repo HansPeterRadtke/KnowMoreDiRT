@@ -14,7 +14,7 @@ from collections import OrderedDict
 from typing import Callable
 
 from .reading_order_page_passages import reading_order_page_passages
-from .verified_pdf_neighbor_context import PhysicalPdfPageContextUnavailable
+from .verified_pdf_neighbor_context import PhysicalPdfPageContextUnavailable, has_unreadable_pdf_glyphs
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -137,6 +137,7 @@ def _checked_page(group, context):
     if (center.get("physical_page") != page or center.get("status") != "verified_original_page_text"
             or center.get("physical_page_poppler_sha256") != group["layout_page_sha256"]
             or not isinstance(body, str) or not 1 <= len(body) <= 18000
+            or has_unreadable_pdf_glyphs(body)
             or center.get("extracted_text_sha256") != _digest(body)
             or center.get("text_projection_dropped_non_whitespace") is not False):
         raise ValueError("fresh physical page no longer matches prior layout proof")
