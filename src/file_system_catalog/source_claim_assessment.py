@@ -80,22 +80,10 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def validate_dataset(dataset: dict) -> dict:
-    """Reject malformed, stale-text, duplicate or internally inconsistent gold.
-
-    This validates the *frozen private input* and never turns caller-provided
-    provenance metadata into a newly established original-byte proof.
-    """
-    if (not isinstance(dataset, dict)
-            or dataset.get("schema") != "kmd.source_claim_assessment_frozen_dataset.v1"
-            or dataset.get("frozen_before_model_inference") is not True
-            or dataset.get("source_text_is_private") is not True
-            or not isinstance(dataset.get("sources"), dict)
-            or not 1 <= len(dataset["sources"]) <= 100
-            or not isinstance(dataset.get("cases"), list)
-            or not 1 <= len(dataset["cases"]) <= 200):
-        raise ValueError("invalid bounded frozen private source-claim dataset")
-    sources = dataset["sources"]
+def validate_sources(sources: dict) -> dict:
+    """Validate bounded evidence and claimed source-span metadata, not live truth."""
+    if not isinstance(sources, dict) or not 1 <= len(sources) <= 100:
+        raise ValueError("invalid bounded source map")
     for key, source in sources.items():
         if (not _identifier(key) or not isinstance(source, dict)
                 or not _text(source.get("text"), 4000)
@@ -120,6 +108,25 @@ def validate_dataset(dataset: dict) -> dict:
                 raise ValueError("invalid claimed publisher physical-page span metadata")
         elif kind != "synthetic_fixture":
             raise ValueError("unsupported evidence kind")
+    return sources
+
+
+def validate_dataset(dataset: dict) -> dict:
+    """Reject malformed, stale-text, duplicate or internally inconsistent gold.
+
+    This validates the *frozen private input* and never turns caller-provided
+    provenance metadata into a newly established original-byte proof.
+    """
+    if (not isinstance(dataset, dict)
+            or dataset.get("schema") != "kmd.source_claim_assessment_frozen_dataset.v1"
+            or dataset.get("frozen_before_model_inference") is not True
+            or dataset.get("source_text_is_private") is not True
+            or not isinstance(dataset.get("sources"), dict)
+            or not 1 <= len(dataset["sources"]) <= 100
+            or not isinstance(dataset.get("cases"), list)
+            or not 1 <= len(dataset["cases"]) <= 200):
+        raise ValueError("invalid bounded frozen private source-claim dataset")
+    sources = validate_sources(dataset["sources"])
     ids = set()
     for case in dataset["cases"]:
         if (not isinstance(case, dict) or not _identifier(case.get("id"))
