@@ -4571,11 +4571,22 @@ def call_model_chunk_drs_compact(
         )
 
     def condition_source_cache(cache_path: Path | None, cache_context: dict[str, Any]) -> dict[str, Any] | None:
-        if cache_path is None:
+        # Alternate filenames are not proof of compatible model inputs.
+        # Require the complete effective context, including the guarded
+        # prompt, source path, schema, policy and actual model fingerprint.
+        # Missing historical metadata is not evidence of equivalence.
+        fingerprint = cache_context.get("model_fingerprint")
+        if (
+            cache_path is None
+            or not isinstance(fingerprint, dict)
+            or not fingerprint.get("model_id")
+            or fingerprint.get("metadata_error")
+        ):
             return None
         cache_dir = cache_path.parent
         if not cache_dir.exists():
             return None
+        expected = _without_output_budget_metadata(cache_context)
         candidates: list[tuple[int, float, Path, dict[str, Any]]] = []
         for candidate_path in cache_dir.glob("*.json"):
             if candidate_path == cache_path:
@@ -4583,51 +4594,54 @@ def call_model_chunk_drs_compact(
             candidate = _read_cache(candidate_path)
             if (
                 not isinstance(candidate, dict)
+                or candidate.get("accepted") is not True
                 or _query_drs_cached_retryable_failure(candidate)
                 or not _compact_cached_payload_has_conditions(candidate)
             ):
                 continue
-            if candidate.get("accepted") is not True:
+            candidate_context = candidate.get("cache_context")
+            if (
+                not isinstance(candidate_context, dict)
+                or _without_output_budget_metadata(candidate_context) != expected
+                or str(candidate.get("compact_fact_policy") or "") != CHUNK_DRS_COMPACT_FACT_POLICY
+            ):
                 continue
-            candidate_context = candidate.get("cache_context") if isinstance(candidate.get("cache_context"), dict) else {}
-            if str(candidate_context.get("constraint_transport_policy") or "") != str(cache_context.get("constraint_transport_policy") or ""):
+            # Revalidate before ranking or writing anything under the new key.
+            # The legacy finalizer can return its unmodified input on failure.
+            finalized = _finalize_compact_cached_payload(
+                candidate, chunk_text, cache_context, cache_path=None,
+            )
+            if (
+                finalized.get("accepted") is not True
+                or not _compact_cached_payload_has_conditions(finalized)
+                or finalized["drs"].get("source_id") != rel_path
+            ):
                 continue
-            if str(candidate_context.get("constraint_mode") or "") != str(cache_context.get("constraint_mode") or ""):
+            repaired = _repair_chunk_drs_payload({"drs": finalized["drs"]}, chunk_text)
+            validation = _validate_chunk_drs_payload(repaired, chunk_text)
+            if not validation.get("schema_valid") or validation.get("grounding_failure_count"):
                 continue
-            if str(candidate_context.get("json_schema_hash") or "") != str(cache_context.get("json_schema_hash") or ""):
-                continue
-            if str(candidate_context.get("source_text_hash") or "") != source_text_hash:
-                continue
-            candidate_rel_path = str(candidate_context.get("source_rel_path") or "")
-            if rel_path and candidate_rel_path and candidate_rel_path != rel_path:
-                continue
-            candidate_policy = str(candidate.get("compact_fact_policy") or candidate_context.get("compact_fact_policy") or "")
-            if candidate_policy != CHUNK_DRS_COMPACT_FACT_POLICY:
-                continue
-            candidate_schema = str(candidate_context.get("schema") or candidate.get("schema_version") or "")
-            if candidate_schema and candidate_schema != CHUNK_DRS_SCHEMA_VERSION:
-                continue
-            conditions = candidate.get("drs", {}).get("conditions") if isinstance(candidate.get("drs"), dict) else []
-            condition_count = len([item for item in conditions if isinstance(item, dict)]) if isinstance(conditions, list) else 0
+            finalized = {
+                **finalized,
+                "drs": repaired["drs"],
+                "validation": validation,
+                "cache_context": expected,
+                "fresh_or_cached": "cache",
+                "compact_source_cache_reuse": {
+                    "from_prompt_hash": str(candidate.get("prompt_hash") or candidate_path.stem),
+                    "source_text_hash": source_text_hash,
+                },
+            }
+            condition_count = len([x for x in finalized["drs"]["conditions"] if isinstance(x, dict)])
             try:
                 mtime = candidate_path.stat().st_mtime
             except OSError:
-                mtime = 0.0
-            candidates.append((condition_count, mtime, candidate_path, candidate))
+                continue
+            candidates.append((condition_count, mtime, candidate_path, finalized))
         if not candidates:
             return None
-        _, _, source_path, source_payload = max(candidates, key=lambda item: (item[0], item[1], item[2].name))
-        finalized = _finalize_compact_cached_payload(
-            source_payload,
-            chunk_text,
-            cache_context,
-            cache_path=cache_path,
-        )
-        finalized["compact_source_cache_reuse"] = {
-            "from_prompt_hash": str(source_payload.get("prompt_hash") or source_path.stem),
-            "source_text_hash": source_text_hash,
-        }
-        finalized = _with_model_input_audits(finalized, locals().get("parsed"), locals().get("cached"), locals().get("source_payload"), locals().get("payload"))
+        _, _, _, finalized = max(candidates, key=lambda item: (item[0], item[1], item[2].name))
+        finalized = _with_model_input_audits(finalized)
         _write_cache(cache_path, finalized)
         return finalized
 
@@ -4650,6 +4664,7 @@ def call_model_chunk_drs_compact(
             **cache_settings,
             "model_fingerprint": _client_fingerprint(client),
             "source_rel_path": rel_path,
+            "compact_prompt_sha256": hashlib.sha256(_guarded_prompt(prompt).encode("utf-8")).hexdigest(),
         }
         prompt_hash = _cache_hash("chunk_drs_compact", prompt, client, cache_settings)
         cache_path = _cache_path("KMD_CHUNK_DRS_CACHE_DIR", prompt_hash)

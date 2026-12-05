@@ -3639,6 +3639,9 @@ def test_compact_chunk_drs_reuses_equivalent_condition_cache_after_empty_current
                     **base_settings,
                     "model_fingerprint": model.cache_fingerprint(),
                     "source_rel_path": rel_path,
+                    "compact_prompt_sha256": hashlib.sha256(
+                        model_planner._guarded_prompt(build_compact_chunk_drs_prompt(text, rel_path=rel_path)).encode()
+                    ).hexdigest(),
                 },
                 "drs": {
                     "schema_version": "chunk-drs-v2",
@@ -3670,6 +3673,9 @@ def test_compact_chunk_drs_reuses_equivalent_condition_cache_after_empty_current
                         "per_token_timeout_seconds": 240,
                     },
                     "source_rel_path": rel_path,
+                    "compact_prompt_sha256": hashlib.sha256(
+                        model_planner._guarded_prompt(build_compact_chunk_drs_prompt(text, rel_path=rel_path)).encode()
+                    ).hexdigest(),
                 },
                 "drs": {
                     "schema_version": "chunk-drs-v2",
@@ -3768,7 +3774,11 @@ def test_compact_chunk_drs_reuses_equivalent_condition_cache_before_live_call(mo
                         model_planner.CHUNK_DRS_SCHEMA_VERSION,
                     ),
                     "source_text_hash": source_text_hash,
+                    "model_fingerprint": model.cache_fingerprint(),
                     "source_rel_path": rel_path,
+                    "compact_prompt_sha256": hashlib.sha256(
+                        model_planner._guarded_prompt(build_compact_chunk_drs_prompt(text, rel_path=rel_path)).encode()
+                    ).hexdigest(),
                 },
                 "drs": {
                     "schema_version": "chunk-drs-v2",
@@ -3827,6 +3837,137 @@ def test_compact_chunk_drs_reuses_equivalent_condition_cache_before_live_call(mo
     assert model.calls == 0
     assert result["drs"]["conditions"][0]["predicate"] == "means"
     assert result["compact_source_cache_reuse"]["from_prompt_hash"] == "accepted-source-cache"
+
+
+@pytest.mark.parametrize("mismatch", ["missing_model", "other_model", "other_settings", "missing_prompt", "other_prompt", "other_path", "missing_path", "other_grammar", "missing_schema", "wrong_source_id", "ungrounded_evidence"])
+def test_compact_chunk_drs_refuses_incompatible_alternate_key(monkeypatch, tmp_path, mismatch) -> None:
+    class EquivalentCacheOnlyCompactModel:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.per_token_timeout_seconds = 240.0
+
+        def context_size(self) -> int:
+            return 4096
+
+        def cache_fingerprint(self) -> dict[str, Any]:
+            return {"model_id": "fake-equivalent-cache-only-compact", "context_size": 4096}
+
+        def complete_json(self, prompt: str, *, n_predict: int = 128, grammar=None, json_schema=None):
+            self.calls += 1
+            return {"facts": []}
+
+    text = 'Glossary: "pavin" means bright harbor.'
+    rel_path = "notes/terms.txt"
+    model = EquivalentCacheOnlyCompactModel()
+    cache_dir = tmp_path / "chunk-drs-cache"
+    monkeypatch.setenv("KMD_CHUNK_DRS_CACHE_DIR", str(cache_dir))
+    source_text_hash = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "accepted-source-cache.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "prompt_hash": "accepted-source-cache",
+                "compact_fact_policy": model_planner.CHUNK_DRS_COMPACT_FACT_POLICY,
+                "cache_context": {
+                    "schema": model_planner.CHUNK_DRS_SCHEMA_VERSION,
+                    "compact_fact_policy": model_planner.CHUNK_DRS_COMPACT_FACT_POLICY,
+                    **model_planner._constraint_settings(
+                        model_planner.CHUNK_DRS_GRAMMAR,
+                        model_planner.COMPACT_CHUNK_DRS_JSON_SCHEMA,
+                        model_planner.CHUNK_DRS_SCHEMA_VERSION,
+                    ),
+                    "source_text_hash": source_text_hash,
+                    "source_rel_path": rel_path,
+                    "model_fingerprint": model.cache_fingerprint(),
+                    "compact_prompt_sha256": hashlib.sha256(
+                        model_planner._guarded_prompt(build_compact_chunk_drs_prompt(text, rel_path=rel_path)).encode()
+                    ).hexdigest(),
+                },
+                "drs": {
+                    "schema_version": "chunk-drs-v2",
+                    "source_id": rel_path,
+                    "referents": [
+                        {"id": "r0", "label": "pavin", "kind": "unknown", "evidence_text": "pavin"},
+                        {"id": "r1", "label": "bright harbor", "kind": "unknown", "evidence_text": "bright harbor"},
+                    ],
+                    "boxes": [{"id": "b0", "kind": "asserted", "parent_id": ""}],
+                    "conditions": [
+                        {
+                            "id": "c0",
+                            "box_id": "b0",
+                            "predicate": "means",
+                            "polarity": "positive",
+                            "modality": "asserted",
+                            "temporal_id": "",
+                            "evidence_text": '"pavin" means bright harbor.',
+                            "arguments": [
+                                {
+                                    "role": "agent",
+                                    "target_kind": "referent",
+                                    "target_id": "r0",
+                                    "value": "",
+                                    "value_type": "unknown",
+                                    "evidence_text": "pavin",
+                                },
+                                {
+                                    "role": "patient",
+                                    "target_kind": "referent",
+                                    "target_id": "r1",
+                                    "value": "",
+                                    "value_type": "unknown",
+                                    "evidence_text": "bright harbor",
+                                },
+                            ],
+                        }
+                    ],
+                    "identity_hypotheses": [],
+                    "temporal_records": [],
+                    "evidence_spans": ['"pavin" means bright harbor.'],
+                },
+                "raw_text": "{}",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    candidate_path = cache_dir / "accepted-source-cache.json"
+    candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+    ctx = candidate["cache_context"]
+    if mismatch == "missing_model":
+        ctx.pop("model_fingerprint")
+    elif mismatch == "other_model":
+        ctx["model_fingerprint"]["model_id"] = "different-model"
+    elif mismatch == "other_settings":
+        ctx["model_fingerprint"]["request_settings"] = {"temperature": 0.9}
+    elif mismatch == "missing_prompt":
+        ctx.pop("compact_prompt_sha256")
+    elif mismatch == "other_prompt":
+        ctx["compact_prompt_sha256"] = "0" * 64
+    elif mismatch == "other_path":
+        ctx["source_rel_path"] = "notes/other.txt"
+    elif mismatch == "missing_path":
+        ctx.pop("source_rel_path")
+    elif mismatch == "other_grammar":
+        ctx["grammar_hash"] = "0" * 64
+    elif mismatch == "missing_schema":
+        ctx.pop("schema")
+    elif mismatch == "wrong_source_id":
+        candidate["drs"]["source_id"] = "notes/other.txt"
+    elif mismatch == "ungrounded_evidence":
+        candidate["drs"]["conditions"][0]["evidence_text"] = "not in original source"
+    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+    original_candidate = candidate_path.read_bytes()
+    result = call_model_chunk_drs_compact(  # type: ignore[arg-type]
+        text,
+        model,
+        rel_path=rel_path,
+        n_predict=72,
+    )
+
+    assert model.calls >= 1
+    assert "compact_source_cache_reuse" not in result
+    assert candidate_path.read_bytes() == original_candidate
 
 
 def test_compact_chunk_drs_retries_truncated_json_with_larger_budget(monkeypatch, tmp_path) -> None:

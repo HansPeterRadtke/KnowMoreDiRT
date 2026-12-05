@@ -54,3 +54,20 @@ Deterministic failures such as invalid JSON, schema rejection, or grounding reje
 ## Invalidation
 
 Changing any influential input creates a new key. Existing entries do not need destructive mutation; they simply become unreachable from the new context. This makes experiments reproducible and prevents stale semantic output from masquerading as a current result.
+
+
+## Alternate-key compact DRS recovery
+
+An alternate cache filename is not a trusted model-input identity. Compact
+chunk recovery requires the complete current effective cache context, including
+the guarded prompt SHA-256, exact source path and content hash, model fingerprint,
+schema, grammar and constraint policy. Missing or different metadata is a cache
+miss, not a basis for relabeling historical results. The normal exact-key lookup
+continues to use its existing key algorithm. An alternate candidate must also
+pass current schema and source-grounding validation before being ranked or
+written under the new key. The historical candidate is never overwritten by
+this recovery. No model request failure is turned into an alternate live model
+call by this change. This preserves the existing runtime-only output-budget
+metadata exclusions rather than introducing a new general cache-equivalence
+policy. Old cache artifacts remain private evidence; incomplete legacy metadata
+cannot certify alternate-key reuse.
