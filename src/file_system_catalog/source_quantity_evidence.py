@@ -2,8 +2,8 @@
 
 This is a lexical evidence locator for e.g. 9.05 ms/hop or 2.33×.
 It NEVER proves a model result, runtime speed, training effect or factual
-claim; abbreviations, converted units and physical PDF figures remain
-unverified. Only SHA-revision-verified extracted original body spans are
+claim; equivalent duration spellings are evidence locators only,
+and converted units and physical PDF figures remain unverified. Only SHA-revision-verified extracted original body spans are
 consumed by the one-shot caller. No network, model or database operations.
 """
 from __future__ import annotations
@@ -63,10 +63,45 @@ def _units(source: str) -> list[tuple[int,int,str]]:
     return found
 
 
+
+# A narrow context exclusion for the US regulator acronym, not a blanket
+# rejection of upper-case scientific duration units. Never classify a
+# filing count such as "1,300 SEC 10-K filings" as elapsed seconds.
+_SEC_FILING_CONTEXT=re.compile(
+    r"\s+(?:Form\s+)?(?:10[-\u2010\u2011\u2013]?[KQ]\b|8[-\u2010\u2011\u2013]?K\b|"
+    r"filings?\b|registrants?\b|disclosures?\b)",re.I,
+)
+_DURATION_SPELLINGS={
+    spelling:family
+    for family,spellings in (
+        ("milliseconds",("ms","millisecond","milliseconds")),
+        ("seconds",("s","sec","secs","second","seconds")),
+        ("minutes",("min","mins","minute","minutes")),
+        ("hours",("h","hr","hrs","hour","hours")),
+    )
+    for spelling in spellings
+}
+
+
+def _regulatory_sec(match,text):
+    return (match.group("unit")=="SEC" and not match.groupdict().get("rate")
+            and _SEC_FILING_CONTEXT.match(text,match.end()) is not None)
+
+
+def _same_unit(kind,left,right):
+    if left==right:
+        return True
+    return (kind=="duration" and left in _DURATION_SPELLINGS
+            and right in _DURATION_SPELLINGS
+            and _DURATION_SPELLINGS[left]==_DURATION_SPELLINGS[right])
+
+
 def _claim_iter(summary: str):
     candidates=[]
     for kind,pattern in (("duration",_TIME),("ratio",_RATIO)):
         for match in pattern.finditer(summary):
+            if kind=="duration" and _regulatory_sec(match,summary):
+                continue
             candidates.append((match.start(),match.end(),kind,match))
     candidates.sort(key=lambda x:(x[0],x[1]))
     previous_end=-1
@@ -106,6 +141,7 @@ def scan_generated_explicit_quantities(
         norm_value=value.replace(",",".")
         unit=raw_unit.casefold()
         exact=[]
+        equivalent_spelling=[]
         unit_without_rate=[]
         bare_numbers=[]
         for begin,end,label in units:
@@ -119,14 +155,19 @@ def scan_generated_explicit_quantities(
                     checked+=1
                     if checked>MAX_MATCHES_PER_TERM:
                         raise ValueError("too many source numeric-unit candidates")
+                    if kind=="duration" and _regulatory_sec(m,source_part):
+                        continue
+                    source_unit=m.group("unit").casefold()
                     if (m.group("value").replace(",",".")!=norm_value
-                            or m.group("unit").casefold()!=unit):
+                            or not _same_unit(kind,source_unit,unit)):
                         continue
                     source_rate=(m.groupdict().get("rate") or "").replace(" ","").casefold()
                     target_rate=rate.replace(" ","").casefold()
                     # Rate equality is textual, not a seconds/millisecond
                     # conversion or cross-document provenance claim.
-                    destination=exact if source_rate==target_rate else unit_without_rate
+                    destination=(unit_without_rate if source_rate!=target_rate
+                                 else exact if source_unit==unit
+                                 else equivalent_spelling)
                     destination.append({
                         "extracted_original_source_unit_not_independent_PDF_page":label,
                         "derived_original_start":begin+m.start(),
@@ -138,6 +179,9 @@ def scan_generated_explicit_quantities(
         if exact:
             kind_status="exact_numeric_value_unit_and_rate_in_extracted_original"
             loc=exact[:MAX_SOURCE_LOCATION_CANDIDATES]
+        elif equivalent_spelling:
+            kind_status="same_numeric_value_equivalent_unit_spelling_and_rate_in_extracted_original"
+            loc=equivalent_spelling[:MAX_SOURCE_LOCATION_CANDIDATES]
         elif unit_without_rate:
             kind_status="same_numeric_value_and_unit_but_rate_context_differs"
             loc=unit_without_rate[:MAX_SOURCE_LOCATION_CANDIDATES]
@@ -216,7 +260,10 @@ def scan_generated_explicit_quantities(
             bool(item["potential_GPU_hours_vs_elapsed_hours_review"]) for item in claims
         ),
         "quantity_candidates_needing_unit_or_parallel_time_context_review":sum(
-            item["source_locator_status"]!="exact_numeric_value_unit_and_rate_in_extracted_original"
+            item["source_locator_status"] not in (
+                "exact_numeric_value_unit_and_rate_in_extracted_original",
+                "same_numeric_value_equivalent_unit_spelling_and_rate_in_extracted_original",
+            )
             or item["potential_GPU_hours_vs_elapsed_hours_review"]
             for item in claims
         ),

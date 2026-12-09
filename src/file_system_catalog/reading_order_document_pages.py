@@ -199,18 +199,8 @@ def read_original_pdf_page_range(pdf: Path, expected_sha256: str, *, first_page:
     return _read_original_pdf_pages(pdf,expected_sha256,first_page=first_page,last_page=last_page)
 
 
-def rank_document_page_candidates(scan: dict, query: str, *, top_pages: int=5,
-                                  snippet_characters: int=900) -> dict:
-    """Compare local sentence-window term coverage using document-wide weights.
-
-    The candidates remain private machine text until the separate current-page
-    verification below. Page-local rank scores are not compared as if their
-    differently estimated term frequencies were calibrated across pages.
-    """
-    if (not isinstance(query,str) or not 1<=len(query.strip())<=600
-            or type(top_pages) is not int or not 1<=top_pages<=5
-            or type(snippet_characters) is not int or not 160<=snippet_characters<=2000):
-        raise ValueError("invalid bounded original document passage query")
+def _validated_document_text(scan:dict):
+    """Check all requested physical page identities before either lookup."""
     total_pages,first,last,explicit=_scope_bounds(scan)
     if not isinstance(scan.get("pages"),list) or len(scan["pages"])!=last-first+1:
         raise ValueError("complete requested physical-page scan required")
@@ -218,11 +208,7 @@ def rank_document_page_candidates(scan: dict, query: str, *, top_pages: int=5,
     _require_digest(scan.get("range_extraction_sha256" if explicit else "complete_extraction_sha256"))
     if explicit and "complete_extraction_sha256" in scan:
         raise ValueError("explicit range must not claim a full-source extraction digest")
-    terms={t for t in query_terms(query) if not t.isdecimal()}
-    numbers=_numeric_keys(query)
-    if not terms and not numbers:
-        raise ValueError("no informative document search terms")
-    good=[];unavailable=[];total=0;all_words=set(terms)
+    good=[];unavailable=[];total=0
     for page,entry in enumerate(scan["pages"],first):
         if not isinstance(entry,dict) or type(entry.get("physical_page")) is not int or entry["physical_page"]!=page:
             raise ValueError("physical-page sequence changed")
@@ -242,6 +228,90 @@ def rank_document_page_candidates(scan: dict, query: str, *, top_pages: int=5,
         if total>MAX_TEXT_BYTES:
             raise ValueError("candidate document text exceeds bounds")
         normalized=" ".join(text.split())
+        good.append((entry,normalized))
+    return total_pages,first,last,explicit,good,unavailable
+
+
+def locate_document_literal_candidates(scan:dict,query:str,*,top_pages:int=5,
+                                       snippet_characters:int=900)->dict:
+    """Locate a literal in the normalized default-reading-order PDF projection.
+
+    No term ranking, case folding, dehyphenation, fuzzy matching or joining
+    physical pages. The original scan and returned page windows have separate
+    verification steps. Unavailable pages never establish absence.
+    """
+    if (not isinstance(query,str) or not 1<=len(query)<=600 or "\x00" in query
+            or type(top_pages) is not int or not 1<=top_pages<=5
+            or type(snippet_characters) is not int or not 160<=snippet_characters<=2000):
+        raise ValueError("invalid bounded original literal phrase query")
+    needle=" ".join(query.split())
+    if not 1<=len(needle)<=min(256,snippet_characters):
+        raise ValueError("normalized literal phrase must fit the bounded window")
+    total,first,last,explicit,good,unavailable=_validated_document_text(scan)
+    candidates=[];matching_pages=0;match_count=0;returned_count=0
+    for entry,body in good:
+        count=body.count(needle)
+        if not count:
+            continue
+        matching_pages+=1;match_count+=count
+        if len(candidates)>=top_pages:
+            continue
+        windows=[];position=0
+        for rank in range(1,min(3,count)+1):
+            start=body.find(needle,position);end=start+len(needle)
+            left=max(0,start-(snippet_characters-len(needle))//2)
+            right=min(len(body),left+snippet_characters)
+            left=max(0,right-snippet_characters)
+            text=body[left:right]
+            windows.append({"rank":rank,"start_char":left,"end_char":right,
+                            "text":text,"span_sha256":_sha(text.encode("utf-8")),
+                            "literal_match_start_char":start,"literal_match_end_char":end,
+                            "literal_match_sha256":_sha(needle.encode("utf-8"))})
+            position=end
+        returned_count+=len(windows)
+        candidates.append({"page_candidate_rank":len(candidates)+1,
+            "physical_page":entry["physical_page"],
+            "reading_order_page_sha256":entry["reading_order_page_sha256"],
+            "normalized_reading_order_page_sha256":_sha(body.encode("utf-8")),
+            "literal_match_count_on_page":count,"windows":windows})
+    return {"physical_page_count":total,
+            **({**_range_scope(first,last),"scanned_physical_page_count":last-first+1,
+                "physical_pages_outside_requested_range":total-(last-first+1)} if explicit else {}),
+            "usable_machine_text_pages":len(good),"unavailable_pages":unavailable,
+            "matching_candidate_pages":matching_pages,"top_pages":top_pages,
+            "max_characters_per_window":snippet_characters,
+            "literal_phrase_lookup":True,"normalized_literal_query":needle,
+            "literal_page_order":"ascending_physical_page_then_match_offset",
+            "literal_candidate_match_count_in_usable_page_text":match_count,
+            "literal_candidate_windows_selected":returned_count,
+            "literal_matches_omitted_by_cap":match_count-returned_count,
+            "literal_all_requested_pages_have_usable_machine_text":not unavailable,
+            "literal_scan_outcome":("matches_in_usable_machine_text" if match_count else
+                 "incomplete_scan_no_claim_of_absence" if unavailable else
+                 "no_match_in_complete_machine_text"),
+            "literal_no_match_is_not_visual_or_semantic_absence":True,
+            "private_candidates":candidates}
+
+
+def rank_document_page_candidates(scan: dict, query: str, *, top_pages: int=5,
+                                  snippet_characters: int=900) -> dict:
+    """Compare local sentence-window term coverage using document-wide weights.
+
+    The candidates remain private machine text until the separate current-page
+    verification below. Page-local rank scores are not compared as if their
+    differently estimated term frequencies were calibrated across pages.
+    """
+    if (not isinstance(query,str) or not 1<=len(query.strip())<=600
+            or type(top_pages) is not int or not 1<=top_pages<=5
+            or type(snippet_characters) is not int or not 160<=snippet_characters<=2000):
+        raise ValueError("invalid bounded original document passage query")
+    total_pages,first,last,explicit,good_texts,unavailable=_validated_document_text(scan)
+    terms={t for t in query_terms(query) if not t.isdecimal()}
+    numbers=_numeric_keys(query)
+    if not terms and not numbers:
+        raise ValueError("no informative document search terms")
+    good=[];all_words=set(terms)
+    for entry,normalized in good_texts:
         words={t for t,_,_ in lexical_token_spans(normalized)}
         all_words.update(words)
         good.append((entry,normalized,words))
@@ -295,6 +365,15 @@ def verify_selected_document_pages(ranked:dict,*,source:dict,read_context) -> di
             or type(ranked.get("physical_pages_outside_requested_range")) is not int
             or ranked["physical_pages_outside_requested_range"]!=count-(last-first+1)):
         raise ValueError("inconsistent explicit physical-page coverage")
+    literal=ranked.get("literal_phrase_lookup",False)
+    if type(literal) is not bool:
+        raise ValueError("invalid literal lookup mode")
+    literal_query=ranked.get("normalized_literal_query")
+    if literal and (not isinstance(literal_query,str) or "\x00" in literal_query
+            or not 1<=len(literal_query)<=min(256,limit)
+            or literal_query!=" ".join(literal_query.split())):
+        raise ValueError("invalid independently verified literal query")
+    last_literal_page=0
     for rank,candidate in enumerate(ranked["private_candidates"],1):
         if (not isinstance(candidate,dict) or type(candidate.get("page_candidate_rank")) is not int
                 or candidate["page_candidate_rank"]!=rank
@@ -305,6 +384,9 @@ def verify_selected_document_pages(ranked:dict,*,source:dict,read_context) -> di
         _require_digest(candidate.get("reading_order_page_sha256"))
         _require_digest(candidate.get("normalized_reading_order_page_sha256"))
         page=candidate["physical_page"];seen.add(page)
+        if literal and page<=last_literal_page:
+            raise ValueError("literal candidate pages not in physical order")
+        last_literal_page=page
         public={k:v for k,v in candidate.items() if k!="windows"}
         try:
             ctx=read_context(source["original_path"],page)
@@ -337,18 +419,30 @@ def verify_selected_document_pages(ranked:dict,*,source:dict,read_context) -> di
         windows=candidate["windows"]
         if not isinstance(windows,list) or not 1<=len(windows)<=3:
             raise ValueError("invalid bounded document window count")
+        previous_literal_end=-1
         for rank,w in enumerate(windows,1):
             s,e=w.get("start_char"),w.get("end_char")
             if (type(w.get("rank")) is not int or w["rank"]!=rank or type(s) is not int or type(e) is not int
                     or not 0<=s<e<=len(body) or e-s>limit or body[s:e]!=w.get("text")
                     or _sha(body[s:e].encode("utf-8"))!=w.get("span_sha256")):
                 raise ValueError("whole-document candidate window failed exact independent page offset proof")
+            if literal:
+                a,b=w.get("literal_match_start_char"),w.get("literal_match_end_char")
+                if (type(a) is not int or type(b) is not int or
+                        not s<=a<b<=e or a<previous_literal_end
+                        or body[a:b]!=literal_query
+                        or w.get("literal_match_sha256")!=_sha(literal_query.encode("utf-8"))):
+                    raise ValueError("literal candidate failed exact independent phrase proof")
+                previous_literal_end=b
         out.append({**public,"status":"verified_reading_order_windows","layout_page_sha256":layout_sha,
                     "offset_basis":"whitespace-normalized Poppler default reading order on one physical page",
                     "windows":windows})
     return {**{k:v for k,v in ranked.items() if k not in ("private_candidates","term_weights")},
             "pages":out,"pages_with_verified_reading_order_windows":sum(
                 p["status"]=="verified_reading_order_windows" for p in out),
+            **({"literal_independently_verified_match_windows":sum(
+                len(p["windows"]) for p in out if p["status"]=="verified_reading_order_windows")}
+               if literal else {}),
             "independent_original_physical_page_reread_required":True,
             "visual_reading_order_or_factual_claim_truth_verified":False,
             "native_document_ranking_unchanged":True,

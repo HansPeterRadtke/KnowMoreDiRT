@@ -7,7 +7,7 @@ from unittest import TestCase,mock
 from file_system_catalog.reading_order_document_pages import (
     split_complete_reading_order_pages,read_complete_original_pdf_pages,
     read_original_pdf_page_range,validate_explicit_page_range,
-    rank_document_page_candidates,verify_selected_document_pages,
+    rank_document_page_candidates,locate_document_literal_candidates,verify_selected_document_pages,
     BoundedPdfDiscoveryUnavailable,MAX_PAGES,
 )
 from file_system_catalog.verified_pdf_neighbor_context import PhysicalPdfPageContextUnavailable
@@ -241,3 +241,68 @@ class ExplicitBookRangeTests(TestCase):
 if __name__=="__main__":
     import unittest
     unittest.main()
+
+
+class ExactLiteralPhysicalPageTests(TestCase):
+    def test_literal_not_relevance_and_bounded_page_window_cap(self):
+        raw=(b"Only a phrase starts here exact\f"
+             b"phrase but no cross-page evidence.\f"
+             b"Exact phrase. exact\tphrase. exact phrase. exact phrase. exact phrase.\f"
+             b"An exact phrase on a later page.\f")
+        ranked=locate_document_literal_candidates(scan(raw,4),"  exact \nphrase  ",top_pages=1)
+        self.assertEqual("exact phrase",ranked["normalized_literal_query"])
+        self.assertEqual(2,ranked["matching_candidate_pages"])
+        self.assertEqual(5,ranked["literal_candidate_match_count_in_usable_page_text"])
+        self.assertEqual(3,ranked["literal_candidate_windows_selected"])
+        self.assertEqual(2,ranked["literal_matches_omitted_by_cap"])
+        self.assertEqual([3],[r["physical_page"] for r in ranked["private_candidates"]])
+        self.assertTrue(ranked["literal_all_requested_pages_have_usable_machine_text"])
+        self.assertNotIn("term_weights",ranked)
+
+    def test_no_match_does_not_imply_absence_when_page_unavailable(self):
+        complete=locate_document_literal_candidates(scan(b"some text\fmore text\f",2),"absent")
+        self.assertEqual("no_match_in_complete_machine_text",complete["literal_scan_outcome"])
+        missing=locate_document_literal_candidates(scan(b"some text\f\f",2),"absent")
+        self.assertEqual("incomplete_scan_no_claim_of_absence",missing["literal_scan_outcome"])
+        self.assertFalse(missing["literal_all_requested_pages_have_usable_machine_text"])
+        self.assertTrue(missing["literal_no_match_is_not_visual_or_semantic_absence"])
+
+    def test_exact_numeric_and_punctuation_query_not_token_ranking(self):
+        s=scan(b"Value [2+2] = 4.\f",1)
+        r=locate_document_literal_candidates(s,"[2+2]")
+        self.assertEqual(1,r["literal_candidate_match_count_in_usable_page_text"])
+        self.assertEqual(0,locate_document_literal_candidates(s,"[2.2]")["matching_candidate_pages"])
+
+    def test_explicit_range_does_not_infer_outside_pages(self):
+        s=scan(b"exact phrase\fother text\f",2)
+        s["physical_page_count"]=40
+        s["scan_scope"]="explicit_physical_page_range"
+        s["scanned_first_physical_page"]=20
+        s["scanned_last_physical_page"]=21
+        s["range_extraction_sha256"]=s.pop("complete_extraction_sha256")
+        for p in s["pages"]:p["physical_page"]+=19
+        result=locate_document_literal_candidates(s,"exact phrase")
+        self.assertEqual(20,result["private_candidates"][0]["physical_page"])
+        self.assertEqual(38,result["physical_pages_outside_requested_range"])
+
+    def test_literal_independent_page_match_proof_rejects_mutated_offsets(self):
+        raw=b"Unrelated.\fA measurement applies only under condition A.\f"
+        s=scan(raw,2);r=locate_document_literal_candidates(s,"only under condition A")
+        source={"original_path":"approved/paper.pdf","original_sha256":"a"*64,"current_derived_sha256":"b"*64}
+        ctx=context("A measurement applies only under condition A.\f")
+        b=ctx["physical_pages"];b["requested_center_physical_page"]=2;b["actual_original_pdf_page_count"]=2
+        b["pages"][0]["physical_page"]=2;b["optional_center_reading_order_projection"]["physical_page"]=2
+        verified=verify_selected_document_pages(r,source=source,read_context=lambda *_:ctx)
+        self.assertEqual(1,verified["literal_independently_verified_match_windows"])
+        self.assertEqual("verified_reading_order_windows",verified["pages"][0]["status"])
+        for key,value in (("literal_match_start_char",0),("literal_match_sha256","b"*64)):
+            altered=copy.deepcopy(r);altered["private_candidates"][0]["windows"][0][key]=value
+            with self.assertRaisesRegex(ValueError,"literal candidate failed"):
+                verify_selected_document_pages(altered,source=source,read_context=lambda *_:ctx)
+
+    def test_literal_query_and_window_bounds(self):
+        s=scan(b"some text\f",1)
+        for q in ("", " ", "a"*257, "bad\x00query"):
+            with self.subTest(q=q),self.assertRaises(ValueError):
+                locate_document_literal_candidates(s,q)
+        with self.assertRaises(ValueError):locate_document_literal_candidates(s,"a"*161,snippet_characters=160)

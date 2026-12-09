@@ -257,3 +257,57 @@ def test_gpu_hours_quote_does_not_invent_publisher_physical_page_identity():
     assert "publisher_physical_page" not in anchor
     assert "publisher_pdf_page_verified" not in anchor
     assert anchor["elapsed_time_or_aggregate_GPU_time_relationship"]=="REVIEW_PHYSICAL_ORIGINAL"
+
+
+def test_regulatory_SEC_filing_count_is_not_seconds():
+    source="[[SOURCE UNIT: PDF page 1]]\nWe reviewed 1,300 SEC 10-K filings."
+    r=scan("The study uses 1,300 SEC 10-K filings.",source=source)
+    assert r["quantity_claim_candidates"]==0
+    assert r["source_quantity_status_counts"]=={}
+
+
+def test_regulatory_acronym_in_original_cannot_support_elapsed_seconds():
+    source="[[SOURCE UNIT: PDF page 1]]\nWe review 10 SEC Form 10-K filings."
+    r=scan("The task took 10 sec.",source=source)
+    assert r["quantity_claim_candidates"]==1
+    assert r["quantity_locators"][0]["source_locator_status"]=="same_number_only_without_supported_unit_or_rate"
+
+
+def test_real_uppercase_seconds_not_discarded():
+    source="[[SOURCE UNIT: PDF page 1]]\nMeasured elapsed time: 10 SEC."
+    r=scan("It took 10 SEC.",source=source)
+    assert r["source_quantity_status_counts"]=={
+        "exact_numeric_value_unit_and_rate_in_extracted_original":1}
+
+
+def test_equivalent_duration_spelling_retains_exact_source_span():
+    import hashlib
+    source="[[SOURCE UNIT: PDF page 1]]\nGenerated clips exceed 10 minutes."
+    r=scan("The clips exceed 10 mins.",source=source)
+    item=r["quantity_locators"][0]
+    assert item["source_locator_status"]=="same_numeric_value_equivalent_unit_spelling_and_rate_in_extracted_original"
+    loc=item["source_locator_examples"][0]
+    assert source[loc["derived_original_start"]:loc["derived_original_end"]]=="10 minutes"
+    assert loc["exact_source_quantity_sha256"]==hashlib.sha256(b"10 minutes").hexdigest()
+    assert r["quantity_candidates_needing_unit_or_parallel_time_context_review"]==0
+    assert r["no_numbers_or_experiment_attribution_automatically_approved"]
+
+
+def test_equivalent_spelling_does_not_hide_rate_difference_or_conversion():
+    source="[[SOURCE UNIT: PDF page 1]]\n10 seconds per hop and 20 GPU-hours."
+    r=scan("The model took 10 sec and 20 hrs.",source=source)
+    a,b=r["quantity_locators"]
+    assert a["source_locator_status"]=="same_numeric_value_and_unit_but_rate_context_differs"
+    assert b["source_locator_status"]=="same_number_only_without_supported_unit_or_rate"
+    assert b["potential_GPU_hours_vs_elapsed_hours_review"]
+    r=scan("10000 ms per hop.",source=source)
+    assert r["quantity_locators"][0]["source_locator_status"]=="not_located_in_current_extracted_original"
+
+
+def test_exact_spelling_preferred_over_equivalent_earlier_source():
+    source=("[[SOURCE UNIT: PDF page 1]]\n10 minutes.\n"
+            "[[SOURCE UNIT: PDF page 2]]\n10 mins.")
+    r=scan("10 mins.",source=source)
+    item=r["quantity_locators"][0]
+    assert item["source_locator_status"]=="exact_numeric_value_unit_and_rate_in_extracted_original"
+    assert item["source_locator_examples"][0]["extracted_original_source_unit_not_independent_PDF_page"]=="PDF page 2"

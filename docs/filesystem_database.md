@@ -5878,6 +5878,24 @@ python scripts/raspi_original_pdf_document_passages.py 'question' \
     --original-path 'exact/approved/paper.pdf' --top-pages 5 --snippet-characters 900
 ```
 
+
+For a known exact phrase, add `--literal-phrase` to the same command.
+This searches the current publisher PDF's default Poppler reading-order
+projection, not the cached layout text or generated summaries. It
+normalizes whitespace only, keeps case and punctuation exact, and never
+joins different physical pages. The normalized phrase must contain one
+to 256 characters and fit the requested context window. The existing
+original byte, extraction, page and time limits remain. Matches are
+ordered by physical page and offset, with at most five returned pages
+and three nonoverlapping match windows per page. Candidate match counts
+and omissions due to these caps are explicit. Each returned window is
+independently reread and its exact literal match offsets and digest
+checked. A no-match result with unavailable pages explicitly makes no
+absence claim; even a complete machine-text negative is not visual or
+semantic absence. This optional mode works within an explicit physical
+page range too. It does not alter ordinary ranked retrieval or native
+indexes.
+
 The separate `raspi_firstunit_selected_pdf_evidence.py` operator accepts
 the exact SHA-256 of a private receipt from
 `raspi_publisher_firstunit_discovery.py`. It preserves independent literal
@@ -6148,9 +6166,16 @@ native original ID remain unchanged. The status of a matching unit literal is
 not evidence that the authors actually measured the claimed result or
 that it belongs to the correct model, metric, hardware or comparison.
 
-The source-derived unit matcher deliberately does not pretend to infer
-unit equivalence, figure-only values, physical PDF page identity or
-semantic attribution. An unlocated numeral is labeled **review needed**,
+The source-derived unit matcher recognizes different spellings of the
+same duration unit (for example mins versus minutes) with the same
+numeric value and rate as a separate spelling-equivalent evidence
+locator, not a byte-identical unit literal or an approved claim.
+It excludes an uppercase SEC acronym in explicit financial filing
+contexts such as SEC 10-K or SEC Form 10-K rather than treating a filing
+count as elapsed seconds. Genuine uppercase time units outside that
+narrow context remain admissible. It does not convert seconds to
+milliseconds or elapsed time to GPU-hours, infer figure-only values,
+physical PDF page identity or semantic attribution. An unlocated numeral is labeled **review needed**,
 not an error. A model summary stating an elapsed hour quantity that also
 appears in its full original with the *same number in GPU-hours* is
 additionally flagged as **possible elapsed wall-clock versus aggregate

@@ -350,3 +350,21 @@ physical page 189, visibly prints 99%, although Poppler extracts .99%.
 The visible publisher wording is an author statement, not an independently
 replicated error-rate measurement. Source-interval boundaries, full-source
 identity checks and the no-automatic-truth-verdict rule remain in force.
+
+## Explicit-duration locator spelling and acronym safeguards
+
+The optional root-duration scan recognizes spelling variants within
+the same time unit (milliseconds, seconds, minutes, hours), with the
+same printed numeric value and textual rate context, as a distinct
+`same_numeric_value_equivalent_unit_spelling_and_rate_in_extracted_original`
+status. The exact matched source substring digest and offsets are
+retained. A spelling-equivalent match is not a byte-identical unit
+literal or proof of experimental attribution. An exact unit spelling
+takes priority when available. Rate differences remain review cues;
+unit conversions and GPU-hour versus elapsed-hour distinctions remain
+separate. The narrow uppercase SEC exclusion applies when a following
+filing-related form or noun identifies the regulator, not to genuine
+upper-case duration abbreviations in other contexts. This prevents
+counts of SEC 10-K filings from being reported as seconds. The scanner
+does not infer correctness of a video duration, generation runtime,
+training cost or other quantitative claim from a number match.

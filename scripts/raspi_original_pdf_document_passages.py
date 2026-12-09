@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 sys.path[:0]=[str(HERE.parent/"src"),str(HERE)]
 from file_system_catalog.reading_order_document_pages import (
-    read_complete_original_pdf_pages,read_original_pdf_page_range,validate_explicit_page_range,rank_document_page_candidates,
+    read_complete_original_pdf_pages,read_original_pdf_page_range,validate_explicit_page_range,rank_document_page_candidates,locate_document_literal_candidates,
     verify_selected_document_pages,BoundedPdfDiscoveryUnavailable,
 )
 from file_system_catalog.source_triage_provenance import verify_selected_source
@@ -37,8 +37,9 @@ def current_document_identity(path: str) -> tuple[dict,int]:
 
 
 def current_document_passages(path:str,query:str,*,top_pages:int=5,snippet_characters:int=900,
-                              first_page:int|None=None,last_page:int|None=None)->dict:
+                              first_page:int|None=None,last_page:int|None=None,literal_phrase:bool=False)->dict:
     explicit=first_page is not None or last_page is not None
+    if type(literal_phrase) is not bool:raise ValueError("literal phrase mode must be an explicit boolean")
     if explicit:validate_explicit_page_range(first_page,last_page)
     if (not isinstance(path,str) or not path.lower().endswith(".pdf")
             or not isinstance(query,str) or not 1<=len(query.strip())<=600
@@ -53,7 +54,8 @@ def current_document_passages(path:str,query:str,*,top_pages:int=5,snippet_chara
     scan=(read_original_pdf_page_range(publisher,source["original_sha256"],
                                       first_page=first_page,last_page=last_page) if explicit
           else read_complete_original_pdf_pages(publisher,source["original_sha256"]))
-    ranked=rank_document_page_candidates(scan,query,top_pages=top_pages,snippet_characters=snippet_characters)
+    locator=locate_document_literal_candidates if literal_phrase else rank_document_page_candidates
+    ranked=locator(scan,query,top_pages=top_pages,snippet_characters=snippet_characters)
     result=verify_selected_document_pages(ranked,source=source,
              read_context=lambda p,n:original_pdf_context(p,n,neighbor_radius=0,include_center_reading_order=True))
     final_sources({path:source})
@@ -78,12 +80,13 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("query");ap.add_argument("--original-path",required=True)
     ap.add_argument("--top-pages",type=int,default=5);ap.add_argument("--snippet-characters",type=int,default=900)
+    ap.add_argument("--literal-phrase",action="store_true",help="Exact case-sensitive normalized phrase on physical reading-order pages, not relevance ranking")
     ap.add_argument("--first-page",type=int,help="Explicit first physical PDF page, inclusive; requires --last-page")
     ap.add_argument("--last-page",type=int,help="Explicit last physical PDF page, inclusive; at most 64 pages")
     a=ap.parse_args()
     explicit=a.first_page is not None or a.last_page is not None
     try:r=current_document_passages(a.original_path,a.query,top_pages=a.top_pages,snippet_characters=a.snippet_characters,
-                                    first_page=a.first_page,last_page=a.last_page)
+                                    first_page=a.first_page,last_page=a.last_page,literal_phrase=a.literal_phrase)
     except BoundedPdfDiscoveryUnavailable as e:
         # Explicitly unavailable, not an empty successfully searched source.
         print(json.dumps({"status":("page_range_discovery_unavailable" if explicit else "complete_document_discovery_unavailable"),"reason":str(e),
