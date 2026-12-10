@@ -96,8 +96,8 @@ class PublisherFirstUnitDiscoveryTests(unittest.TestCase):
         self.sm=sqlite3.connect(':memory:')
         self.native=sqlite3.connect(':memory:')
         self.addCleanup(self.sm.close);self.addCleanup(self.native.close)
-        self.sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,original_title TEXT,status TEXT)')
-        self.native.execute('CREATE TABLE filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT)')
+        self.sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,original_title TEXT,status TEXT,original_bytes INTEGER)')
+        self.native.execute('CREATE TABLE filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT,size_bytes INTEGER,content_sha256 TEXT,hash_status TEXT)')
         self.receipts={}
         self.papers={}
         self.add_source('papers/rare.pdf','A Paper on Adaptive Search',
@@ -124,9 +124,9 @@ class PublisherFirstUnitDiscoveryTests(unittest.TestCase):
         drel=path+'.txt';p=self.derivatives/drel;p.parent.mkdir(parents=True,exist_ok=True)
         p.write_text(derived_text)
         osh=sha(original_bytes);dsh=sha(p.read_bytes())
-        self.sm.execute('INSERT INTO originals VALUES(?,?,?,?,?,?)',
-                        (path,osh,dsh,drel,title,'complete'))
-        self.native.execute('INSERT INTO filesystem_entries VALUES(?,?,?)',(identifier,path,'file'))
+        self.sm.execute('INSERT INTO originals VALUES(?,?,?,?,?,?,?)',
+                        (path,osh,dsh,drel,title,'complete',len(original_bytes)))
+        self.native.execute('INSERT INTO filesystem_entries VALUES(?,?,?,?,?,?)',(identifier,path,'file',len(original_bytes),osh,'complete'))
         self.receipts[path]=osh
         self.papers[path]={'original':orig,'derived':p,'original_sha':osh,'derived_sha':dsh,'title':title}
 
@@ -616,6 +616,54 @@ class PublisherFirstUnitDiscoveryTests(unittest.TestCase):
             verify_index_candidate(entry=entry,original_root=self.originals,
                 derived_root=self.derivatives,completed_receipts=self.receipts,native_db=self.native,source_map=self.sm,
                 query='fact utility')
+
+    def test_native_size_hash_policy_and_nonfile_alias_must_match_original(self):
+        self.load()
+        entry=next(e for e in self.idx.entries.values()
+                   if e.original_path=='papers/rare.pdf')
+        path=entry.original_path
+        size=self.papers[path]['original'].stat().st_size
+        options={'entry':entry,'original_root':self.originals,
+                 'derived_root':self.derivatives,'completed_receipts':self.receipts,
+                 'native_db':self.native,'source_map':self.sm,'query':'fact utility'}
+        def update(n,h,status):
+            self.native.execute(
+                'UPDATE filesystem_entries SET size_bytes=?,content_sha256=?,hash_status=? WHERE id=1',
+                (n,h,status))
+        for n,h,status in (
+            (size+1,entry.original_sha256,'complete'),
+            (size,'0'*64,'complete'),
+            (size,None,'complete'),
+            (size,entry.original_sha256,'hash_error'),
+            (size,entry.original_sha256,'skipped_large'),
+            (size,None,'hash_error'),
+            (size,None,'skipped_sparse_large'),
+        ):
+            with self.subTest(n=n,h=h,status=status):
+                update(n,h,status)
+                with self.assertRaisesRegex(ValueError,'native original'):
+                    verify_index_candidate(**options)
+        update(size,None,'skipped_large')
+        result=verify_index_candidate(**options)
+        self.assertEqual(1,result['native_original_filedb_entry_id'])
+        update(size,entry.original_sha256,'complete')
+        self.native.execute('INSERT INTO filesystem_entries VALUES(?,?,?,?,?,?)',
+                            (99,path,'directory',None,None,None))
+        with self.assertRaisesRegex(ValueError,'unique native'):
+            verify_index_candidate(**options)
+        self.native.execute('DELETE FROM filesystem_entries WHERE id=99')
+        self.assertEqual(1,verify_index_candidate(**options)['native_original_filedb_entry_id'])
+
+    def test_source_map_original_byte_count_must_match_verified_original(self):
+        self.load()
+        entry=next(e for e in self.idx.entries.values()
+                   if e.original_path=='papers/rare.pdf')
+        self.sm.execute('UPDATE originals SET original_bytes=original_bytes+1 WHERE source_path=?',
+                        (entry.original_path,))
+        with self.assertRaisesRegex(ValueError,'source-map original byte count'):
+            verify_index_candidate(entry=entry,original_root=self.originals,
+                derived_root=self.derivatives,completed_receipts=self.receipts,
+                native_db=self.native,source_map=self.sm,query='fact utility')
 
     def test_source_map_revision_change_or_title_reassignment_fails_even_if_files_still_match(self):
         self.load()

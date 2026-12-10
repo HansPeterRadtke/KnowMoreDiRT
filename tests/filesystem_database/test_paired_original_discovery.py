@@ -723,11 +723,11 @@ class FirstUnitActualSourceFixture(unittest.TestCase):
             ledger=root/'status.json';ledger.write_text(json.dumps({'items':[
                 {'path':path,'sha256':source_sha,'status':'complete'}]}))
             with sqlite3.connect(':memory:') as sm, sqlite3.connect(':memory:') as native:
-                sm.execute('create table originals(source_path,source_sha256,derived_sha256,derived_path,original_title,status)')
-                sm.execute('insert into originals values(?,?,?,?,?,?)',(
-                    path,source_sha,derived_sha,path+'.txt','Personal album original','complete'))
-                native.execute('create table filesystem_entries(id,relative_path_display,entry_type)')
-                native.execute('insert into filesystem_entries values(?,?,?)',(7,path,'file'))
+                sm.execute('create table originals(source_path,source_sha256,derived_sha256,derived_path,original_title,status,original_bytes INTEGER)')
+                sm.execute('insert into originals values(?,?,?,?,?,?,?)',(
+                    path,source_sha,derived_sha,path+'.txt','Personal album original','complete',original_file.stat().st_size))
+                native.execute('create table filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT,size_bytes INTEGER,content_sha256 TEXT,hash_status TEXT)')
+                native.execute('insert into filesystem_entries values(?,?,?,?,?,?)',(7,path,'file',original_file.stat().st_size,source_sha,'complete'))
                 def search():
                     return verified_publisher_firstunit_candidates(
                         query='How can agents organize wedding photographs into related trip albums?',top=3,

@@ -126,8 +126,8 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
         ]
         receipts=[]
         with sqlite3.connect(self.source_map) as sm,sqlite3.connect(self.native) as n:
-            sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,original_title TEXT,status TEXT)')
-            n.execute('CREATE TABLE filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT)')
+            sm.execute('CREATE TABLE originals(source_path TEXT,source_sha256 TEXT,derived_sha256 TEXT,derived_path TEXT,original_title TEXT,status TEXT,original_bytes INTEGER)')
+            n.execute('CREATE TABLE filesystem_entries(id INTEGER,relative_path_display TEXT,entry_type TEXT,size_bytes INTEGER,content_sha256 TEXT,hash_status TEXT)')
             for index,(path,title,body) in enumerate(info,1):
                 original=self.orig/path;original.parent.mkdir(exist_ok=True)
                 original.write_text('Original publisher document identity: '+path)
@@ -136,10 +136,10 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
                 osh=hashlib.sha256(original.read_bytes()).hexdigest()
                 dsh=hashlib.sha256(derivative.read_bytes()).hexdigest()
                 receipts.append({'path':path,'sha256':osh,'status':'complete'})
-                sm.execute('INSERT INTO originals VALUES(?,?,?,?,?,?)',
-                           (path,osh,dsh,path+'.txt',title,'complete'))
-                n.execute('INSERT INTO filesystem_entries VALUES(?,?,?)',
-                          (index,path,'file'))
+                sm.execute('INSERT INTO originals VALUES(?,?,?,?,?,?,?)',
+                           (path,osh,dsh,path+'.txt',title,'complete',original.stat().st_size))
+                n.execute('INSERT INTO filesystem_entries VALUES(?,?,?,?,?,?)',
+                          (index,path,'file',original.stat().st_size,osh,'complete'))
                 self.originals[path]={'title':title,'sha':osh,'derived_sha':dsh,
                                       'original':original,'derived':derivative}
         self.ledger.write_text(json.dumps({'items':receipts}))
@@ -270,6 +270,83 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
         self.assertEqual(1,len(changed))
         self.assertFalse(output.exists())
 
+    def test_batch_refuses_same_id_native_metadata_conflict_after_initial_hit(self):
+        for label,sql,value in (
+            ('size','size_bytes=?',0),
+            ('hash','content_sha256=?','0'*64),
+            ('status','hash_status=?','hash_error'),
+        ):
+            with self.subTest(label=label):
+                c=module()
+                output=self.root/('changed-native-'+label+'.json')
+                verify=c.verify_original_candidate_with_bounded_busy_retry
+                changed=[]
+                def mutate_after_proof(**kwargs):
+                    body=verify(**kwargs)
+                    if not changed:
+                        path=body['original_path']
+                        with sqlite3.connect(self.native) as db:
+                            db.execute('UPDATE filesystem_entries SET '+sql+
+                                       ' WHERE relative_path_display=?',(value,path))
+                        changed.append(path)
+                    return body
+                try:
+                    with (patch.object(sys,'argv',self._batch_args(output)),
+                          patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                                       side_effect=mutate_after_proof)):
+                        with self.assertRaisesRegex(ValueError,'final.*native'):
+                            c.main()
+                    self.assertEqual(1,len(changed))
+                    self.assertFalse(output.exists())
+                finally:
+                    for path in changed:
+                        row=self.originals[path]
+                        with sqlite3.connect(self.native) as db:
+                            db.execute("UPDATE filesystem_entries SET size_bytes=?,content_sha256=?,hash_status='complete' WHERE relative_path_display=?",
+                                       (row['original'].stat().st_size,row['sha'],path))
+
+    def test_batch_refuses_changed_source_map_original_bytes_after_initial_hit(self):
+        c=module()
+        output=self.root/'map-size-changed-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def mutate_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                with sqlite3.connect(self.source_map) as db:
+                    db.execute('UPDATE originals SET original_bytes=original_bytes+1 WHERE source_path=?',
+                               (body['original_path'],))
+                changed.append(body['original_path'])
+            return body
+        with (patch.object(sys,'argv',self._batch_args(output)),
+              patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                           side_effect=mutate_after_proof)):
+            with self.assertRaisesRegex(ValueError,'final.*source-map'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_final_group_refuses_native_metadata_change_during_hash_even_if_valid(self):
+        from file_system_catalog import publisher_firstunit_discovery as firstunit
+        c=module()
+        output=self.root/'native-policy-changed-during-final.json'
+        real=firstunit._firstunit_final_digest
+        changed=[]
+        def mutate_after_hash(path,expected):
+            value=real(path,expected)
+            if not changed and path.is_relative_to(self.orig):
+                rel=path.relative_to(self.orig).as_posix()
+                with sqlite3.connect(self.native) as db:
+                    db.execute("UPDATE filesystem_entries SET content_sha256=NULL,hash_status='skipped_large' WHERE relative_path_display=?",(rel,))
+                changed.append(rel)
+            return value
+        with (patch.object(sys,'argv',self._batch_args(output)),
+              patch.object(firstunit,'_firstunit_final_digest',side_effect=mutate_after_hash)):
+            with self.assertRaisesRegex(ValueError,'final.*native'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
     def test_batch_refuses_changed_source_map_after_initial_hit(self):
         c=module()
         output=self.root/'map-changed-after-hit.json'
@@ -388,9 +465,9 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
             osh=hashlib.sha256(f.read_bytes()).hexdigest()
             dsh=hashlib.sha256(d.read_bytes()).hexdigest()
             with sqlite3.connect(self.source_map) as sm,sqlite3.connect(self.native) as native:
-                sm.execute('INSERT INTO originals VALUES (?,?,?,?,?,?)',
-                           (path,osh,dsh,path+'.txt','Normal maps and RGB shading','complete'))
-                native.execute('INSERT INTO filesystem_entries VALUES (?,?,?)',(n,path,'file'))
+                sm.execute('INSERT INTO originals VALUES (?,?,?,?,?,?,?)',
+                           (path,osh,dsh,path+'.txt','Normal maps and RGB shading','complete',f.stat().st_size))
+                native.execute('INSERT INTO filesystem_entries VALUES (?,?,?,?,?,?)',(n,path,'file',f.stat().st_size,osh,'complete'))
             self.originals[path]={'title':'Normal maps and RGB shading','sha':osh,
                         'derived_sha':dsh,'original':f,'derived':d}
         receipt=json.loads(self.ledger.read_text())
