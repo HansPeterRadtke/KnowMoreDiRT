@@ -15,6 +15,7 @@ FTS table, persistent index, altered model rank or extra download.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime,timezone
 import hashlib
 import json
@@ -29,6 +30,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 from file_system_catalog.publisher_firstunit_discovery import (
     FirstUnitRAMIndex,load_complete_source_previews,verify_index_candidate,
+    final_firstunit_batch_revision_guard,
     validate_literal_source_directory_prefix,
     validate_required_original_source_phrase,required_firstunit_source_phrase_proof,
     compiled_required_original_source_phrase,
@@ -119,6 +121,18 @@ def verify_original_candidate_with_bounded_busy_retry(**kwargs)->dict:
     raise AssertionError('unreachable bounded SQLite read verification state')
 
 
+def open_firstunit_readonly(path:Path)->sqlite3.Connection:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('canonical source-map or native FileDB unavailable')
+    db=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=12)
+    try:
+        db.execute('PRAGMA query_only=ON')
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     choose=ap.add_mutually_exclusive_group(required=True)
@@ -159,11 +173,11 @@ def main():
     any_source_phrase=global_required_phrase is not None or bool(per_query_phrase_count)
     receipts=approved_original_receipts(args.completed_ledger)
     result_rows=[]
+    selected=[]
     start=time.monotonic()
-    with sqlite3.connect(args.source_map.resolve().as_uri()+'?mode=ro',uri=True,timeout=12) as sm,\
-         sqlite3.connect(args.native_db.resolve().as_uri()+'?mode=ro',uri=True,timeout=12) as native,\
+    with closing(open_firstunit_readonly(args.source_map)) as sm,\
+         closing(open_firstunit_readonly(args.native_db)) as native,\
          FirstUnitRAMIndex(include_metadata_path=args.include_metadata_path) as idx:
-        sm.execute('PRAGMA query_only=ON');native.execute('PRAGMA query_only=ON')
         index_receipt=load_complete_source_previews(source_map=sm,derived_root=args.derivative_root,
                                                     index=idx,path_prefix=args.path_prefix)
         indexing_seconds=round(time.monotonic()-start,3)
@@ -234,6 +248,7 @@ def main():
                                     original_root=args.original_root,
                                 )
                             )
+                    selected.append((entry,body['native_original_filedb_entry_id']))
                     returned.append({'source_rank':len(returned)+1,'native_firstunit_candidate_id':ident,
                                      'lexical_bm25_not_probability':score,
                                      'rank_channel':('literal_title_firstpage_bm25' if channel=='literal'
@@ -265,6 +280,15 @@ def main():
                   'literal',channels['literal']['returned_current_originals'],
                   'porter',channels['porter']['returned_current_originals'],
                   file=sys.stderr,flush=True)
+    # The entire returned batch must still refer to the current source.
+    # An already returned hit becoming stale is a failed batch, not a
+    # lower recall count or permission to substitute a different paper.
+    with closing(open_firstunit_readonly(args.source_map)) as sm,\
+         closing(open_firstunit_readonly(args.native_db)) as native:
+        final_proof=final_firstunit_batch_revision_guard(
+            selected=selected,original_root=args.original_root,
+            derived_root=args.derivative_root,source_map=sm,native_db=native,
+            read_receipts=lambda:approved_original_receipts(args.completed_ledger))
     output={
       'schema':('kmd.optional_attested_first_source_unit_phrase_with_metadata_path.v1'
                 if any_source_phrase and args.include_metadata_path else
@@ -306,6 +330,7 @@ def main():
       'persistent_sqlite_busy_causes_command_failure_not_silent_missing_document':True,
       'unexpected_database_errors_are_not_classified_as_stale_originals':True,
       'all_displayed_candidates_original_and_full_derivative_sha_reverified':True,
+      'final_current_returned_source_revision_check':final_proof,
       'originals_downloaded_or_modified':0,
       'independent_rank_channels_no_fusion':True,
       'purpose':'Extra read-only first-document-source-unit lexical discovery for not-yet-summarized source originals, never a replacement for native KMD semantic search.',

@@ -12,8 +12,9 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from .hybrid_search import query_terms,lexical_token_spans
 from .source_review_audit import safe_file,sha_file
@@ -28,6 +29,8 @@ FIRST_UNIT_PREFIX_BYTES=16*1024
 MAX_FALLBACK_PREFIX_BYTES=64*1024
 FIRST_UNIT_INDEX_CHARS=6500
 MAX_ROWS=25000
+MAX_FINAL_RETURNED_OCCURRENCES=32*20*3
+MAX_FINAL_SOURCE_BYTES=1024**3
 
 
 class Entry(NamedTuple):
@@ -543,6 +546,152 @@ def verify_attested_firstunit_phrase_on_physical_pdf_page(
     }
 
 
+def _require_current_firstunit_map(entry:Entry,source_map:sqlite3.Connection)->None:
+    current=source_map.execute(
+        'SELECT source_sha256,derived_sha256,derived_path,status,original_title '
+        'FROM originals WHERE source_path=?',(entry.original_path,)
+    ).fetchall()
+    if (len(current)!=1 or current[0][3]!='complete'
+            or current[0][0]!=entry.original_sha256
+            or current[0][1]!=entry.derived_sha256
+            or current[0][2]!=entry.derived_path
+            or (current[0][4] or '')!=entry.title):
+        raise ValueError('first-page lexical candidate is not the current source-map revision')
+
+
+def _firstunit_native_original_id(entry:Entry,native_db:sqlite3.Connection)->int:
+    native=native_db.execute("SELECT id FROM filesystem_entries WHERE relative_path_display=? "
+                             "AND entry_type='file'",(entry.original_path,)).fetchall()
+    if len(native)!=1 or type(native[0][0]) is not int:
+        raise ValueError('source has no unique native KnowMoreDiRT FileDB original entry')
+    return native[0][0]
+
+
+def _firstunit_stat_identity(info:os.stat_result)->tuple[int,int,int,int,int]:
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('final first-unit source is not a regular file')
+    return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def _firstunit_file_identity(path:Path)->tuple[int,int,int,int,int]:
+    return _firstunit_stat_identity(path.stat(follow_symlinks=False))
+
+
+def _firstunit_final_digest(path:Path,expected:tuple[int,int,int,int,int])->str:
+    # Bind the actual opened descriptor to the preflight byte budget.
+    # Refuse a replaced file before reading and never hash an expanding
+    # stream beyond the preflight size.
+    flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+    with os.fdopen(os.open(path,flags),'rb',buffering=0) as stream:
+        if _firstunit_stat_identity(os.fstat(stream.fileno()))!=expected:
+            raise ValueError('final first-unit source changed before group hash')
+        remaining=expected[2]
+        digest=hashlib.sha256()
+        while remaining:
+            block=stream.read(min(1024**2,remaining))
+            if not block:
+                raise ValueError('final first-unit source truncated during group hash')
+            digest.update(block)
+            remaining-=len(block)
+        if (_firstunit_stat_identity(os.fstat(stream.fileno()))!=expected
+                or _firstunit_file_identity(path)!=expected):
+            raise ValueError('final first-unit source changed during group hash')
+    return digest.hexdigest()
+
+
+def final_firstunit_batch_revision_guard(
+        *,selected:list[tuple[Entry,int]],original_root:Path,derived_root:Path,
+        source_map:sqlite3.Connection,native_db:sqlite3.Connection,
+        read_receipts:Callable[[],dict[str,str]],
+        max_total_bytes:int=MAX_FINAL_SOURCE_BYTES)->dict:
+    """Re-attest every distinct returned original after the last ranked query.
+
+    A hit already accepted by a prior channel cannot be silently removed or
+    relabelled after a subsequent source change. Fresh read-only connections
+    and a freshly loaded completed acquisition ledger are supplied by the
+    caller. Full byte hashes are repeated once per distinct original, not per
+    repeated hit. The final metadata and file-identity pass detects changes
+    during the group check. It is not an immutable multi-store snapshot.
+    """
+    if (not isinstance(selected,list) or len(selected)>MAX_FINAL_RETURNED_OCCURRENCES
+            or type(max_total_bytes) is not int
+            or not 1<=max_total_bytes<=MAX_FINAL_SOURCE_BYTES):
+        raise ValueError('final first-unit batch proof exceeds bounded selection')
+    unique={}
+    for entry,native_id in selected:
+        if (not isinstance(entry,Entry) or type(native_id) is not int
+                or native_id<1):
+            raise ValueError('final first-unit proof lacks exact native original identity')
+        previous=unique.setdefault(entry.original_path,(entry,native_id))
+        if previous!=(entry,native_id):
+            raise ValueError('final first-unit batch contains conflicting source-map or native identities')
+
+    def check_metadata(entry,native_id,receipts):
+        if receipts.get(entry.original_path)!=entry.original_sha256:
+            raise ValueError('final first-unit completed acquisition receipt changed')
+        try:
+            _require_current_firstunit_map(entry,source_map)
+        except ValueError as exc:
+            raise ValueError('final first-unit source-map revision changed') from exc
+        try:
+            current_id=_firstunit_native_original_id(entry,native_db)
+        except ValueError as exc:
+            raise ValueError('final first-unit native original identity changed') from exc
+        if current_id!=native_id:
+            raise ValueError('final first-unit native original identity changed')
+
+    receipts=read_receipts()
+    planned=[]
+    total=0
+    # Check the whole selected read budget before physically rehashing.
+    for entry,native_id in unique.values():
+        check_metadata(entry,native_id,receipts)
+        original=safe_file(original_root,entry.original_path)
+        derivative=safe_file(derived_root,entry.derived_path)
+        before=_firstunit_file_identity(original)
+        derived_before=_firstunit_file_identity(derivative)
+        if max(before[2],derived_before[2])>512*1024**2:
+            raise ValueError('final first-unit source exceeds individual file byte limit')
+        total+=before[2]+derived_before[2]
+        if total>max_total_bytes:
+            raise ValueError('final first-unit source byte budget exceeded; narrow the query batch or top')
+        planned.append((entry,native_id,original,derivative,before,derived_before))
+
+    records=[]
+    for entry,native_id,original,derivative,before,derived_before in planned:
+        if (_firstunit_final_digest(original,before)!=entry.original_sha256
+                or _firstunit_final_digest(derivative,derived_before)!=entry.derived_sha256):
+            raise ValueError('final first-unit publisher original or derivative SHA changed')
+        records.append({
+            'original_path':entry.original_path,
+            'original_sha256':entry.original_sha256,
+            'derived_sha256':entry.derived_sha256,
+            'native_original_file_entry_id':native_id,
+            'original_bytes':before[2],
+            'derived_bytes':derived_before[2],
+        })
+
+    receipts=read_receipts()
+    for entry,native_id,original,derivative,before,derived_before in planned:
+        check_metadata(entry,native_id,receipts)
+        if (safe_file(original_root,entry.original_path)!=original
+                or safe_file(derived_root,entry.derived_path)!=derivative
+                or _firstunit_file_identity(original)!=before
+                or _firstunit_file_identity(derivative)!=derived_before):
+            raise ValueError('final first-unit original or derivative changed during group proof')
+
+    return {
+        'returned_occurrences':len(selected),
+        'unique_returned_originals_rehashed':len(records),
+        'total_source_bytes_rehashed':total,
+        'verification_records':records,
+        'selected_receipts_source_map_and_native_ids_rechecked_after_all_queries':True,
+        'selected_file_identities_rechecked_after_full_group_hashes':True,
+        'cross_store_immutable_generation_pinned':False,
+        'factual_answer_verified':False,
+    }
+
+
 def verify_index_candidate(*,entry:Entry,original_root:Path,derived_root:Path,
                            completed_receipts:dict[str,str],native_db:sqlite3.Connection,
                            source_map:sqlite3.Connection,query:str,verify_pdf_page:bool=False,
@@ -554,26 +703,14 @@ def verify_index_candidate(*,entry:Entry,original_root:Path,derived_root:Path,
         raise ValueError('unbounded publisher source evidence original')
     if completed_receipts.get(entry.original_path)!=entry.original_sha256:
         raise ValueError('original no longer has an exact completed acquisition receipt')
-    current=source_map.execute(
-        'SELECT source_sha256,derived_sha256,derived_path,status,original_title '
-        'FROM originals WHERE source_path=?',(entry.original_path,)
-    ).fetchall()
-    if (len(current)!=1 or current[0][3]!='complete'
-            or current[0][0]!=entry.original_sha256
-            or current[0][1]!=entry.derived_sha256
-            or current[0][2]!=entry.derived_path
-            or (current[0][4] or '')!=entry.title):
-        raise ValueError('first-page lexical candidate is not the current source-map revision')
+    _require_current_firstunit_map(entry,source_map)
     original=safe_file(original_root,entry.original_path)
     derived=safe_file(derived_root,entry.derived_path)
     if original.stat().st_size>max_original_bytes or derived.stat().st_size>max_original_bytes:
         raise ValueError('publisher original/derived source exceeds bounded full byte check')
     if sha_file(original)!=entry.original_sha256 or sha_file(derived)!=entry.derived_sha256:
         raise ValueError('publisher original or derivative full SHA differs from current source-map revision')
-    native=native_db.execute("SELECT id FROM filesystem_entries WHERE relative_path_display=? "
-                             "AND entry_type='file'",(entry.original_path,)).fetchall()
-    if len(native)!=1 or type(native[0][0]) is not int:
-        raise ValueError('source has no unique native KnowMoreDiRT FileDB original entry')
+    native_id=_firstunit_native_original_id(entry,native_db)
     raw=derived.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=entry.derived_sha256:
         raise ValueError('source derivative changed between full-source verification and evidence extraction')
@@ -619,7 +756,7 @@ def verify_index_candidate(*,entry:Entry,original_root:Path,derived_root:Path,
         'original_path':entry.original_path,
         'original_title':entry.title,
         'literal_query_coverage_review_only':coverage,
-        'native_original_filedb_entry_id':native[0][0],
+        'native_original_filedb_entry_id':native_id,
         'publisher_original_sha256':entry.original_sha256,
         'current_derivative_sha256':entry.derived_sha256,
         'current_approved_publisher_and_extracted_bytes_rehashed':True,

@@ -167,6 +167,215 @@ class PublisherFirstUnitRequiredSourcePhraseEndToEndTests(unittest.TestCase):
         )
         return proc,out
 
+    def _batch_args(self,output):
+        queries=self.root/'two-questions.json'
+        queries.write_text(json.dumps({'queries':[
+            {'id':'first','query':'wedding album proof source'},
+            {'id':'second','query':'wedding album proof source documents'},
+        ]}))
+        args=list(self.base_args[1:])
+        i=args.index('--query')
+        args[i:i+2]=['--queries-file',str(queries)]
+        args[args.index('--top')+1]='1'
+        return [*args,'--output',str(output)]
+
+    def test_complete_batch_final_proof_deduplicates_originals_across_ranks(self):
+        c=module()
+        output=self.root/'verified-batch.json'
+        with patch.object(sys,'argv',self._batch_args(output)):
+            c.main()
+        result=json.loads(output.read_text())
+        hits=[h for q in result['queries']
+              for ch in q['independent_rank_channels'].values()
+              for h in ch['source_originals']]
+        paths={h['original_path'] for h in hits}
+        self.assertGreater(len(hits),len(paths))
+        proof=result['final_current_returned_source_revision_check']
+        self.assertEqual(len(hits),proof['returned_occurrences'])
+        self.assertEqual(len(paths),proof['unique_returned_originals_rehashed'])
+        expected_bytes=sum(self.originals[p]['original'].stat().st_size+
+                           self.originals[p]['derived'].stat().st_size for p in paths)
+        self.assertEqual(expected_bytes,proof['total_source_bytes_rehashed'])
+        self.assertFalse(proof['cross_store_immutable_generation_pinned'])
+        self.assertEqual(paths,{r['original_path'] for r in proof['verification_records']})
+        for row in proof['verification_records']:
+            original=self.originals[row['original_path']]
+            self.assertEqual(original['sha'],row['original_sha256'])
+            self.assertEqual(original['derived_sha'],row['derived_sha256'])
+            ids={h['native_original_filedb_entry_id'] for h in hits
+                 if h['original_path']==row['original_path']}
+            self.assertEqual({row['native_original_file_entry_id']},ids)
+
+    def test_batch_refuses_revoked_acquisition_after_initial_hit(self):
+        c=module()
+        output=self.root/'revoked-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def revoke_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                path=body['original_path']
+                ledger=json.loads(self.ledger.read_text())
+                next(r for r in ledger['items'] if r['path']==path)['status']='error'
+                self.ledger.write_text(json.dumps(ledger))
+                changed.append(path)
+            return body
+        with patch.object(sys,'argv',self._batch_args(output)), \
+             patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                          side_effect=revoke_after_proof):
+            with self.assertRaisesRegex(ValueError,'final.*receipt'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_batch_refuses_same_size_original_mutation_after_initial_hit(self):
+        c=module()
+        output=self.root/'changed-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def mutate_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                original=self.originals[body['original_path']]['original']
+                raw=original.read_bytes()
+                original.write_bytes(bytes([raw[0]^1])+raw[1:])
+                changed.append(original)
+            return body
+        with patch.object(sys,'argv',self._batch_args(output)), \
+             patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                          side_effect=mutate_after_proof):
+            with self.assertRaisesRegex(ValueError,'final.*SHA'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_batch_refuses_changed_native_identity_after_initial_hit(self):
+        c=module()
+        output=self.root/'native-changed-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def mutate_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                with sqlite3.connect(self.native) as db:
+                    db.execute('UPDATE filesystem_entries SET id=id+100 WHERE relative_path_display=?',
+                               (body['original_path'],))
+                changed.append(body['original_path'])
+            return body
+        with patch.object(sys,'argv',self._batch_args(output)), \
+             patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                          side_effect=mutate_after_proof):
+            with self.assertRaisesRegex(ValueError,'final.*native'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_batch_refuses_changed_source_map_after_initial_hit(self):
+        c=module()
+        output=self.root/'map-changed-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def mutate_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                with sqlite3.connect(self.source_map) as db:
+                    db.execute('UPDATE originals SET original_title=? WHERE source_path=?',
+                               ('Revised title',body['original_path']))
+                changed.append(body['original_path'])
+            return body
+        with patch.object(sys,'argv',self._batch_args(output)), \
+             patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                          side_effect=mutate_after_proof):
+            with self.assertRaisesRegex(ValueError,'final.*source-map'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_batch_refuses_same_size_derivative_mutation_after_initial_hit(self):
+        c=module()
+        output=self.root/'derivative-changed-after-hit.json'
+        verify=c.verify_original_candidate_with_bounded_busy_retry
+        changed=[]
+        def mutate_after_proof(**kwargs):
+            body=verify(**kwargs)
+            if not changed:
+                derivative=self.originals[body['original_path']]['derived']
+                raw=derivative.read_bytes()
+                derivative.write_bytes(bytes([raw[0]^1])+raw[1:])
+                changed.append(derivative)
+            return body
+        with (patch.object(sys,'argv',self._batch_args(output)),
+              patch.object(c,'verify_original_candidate_with_bounded_busy_retry',
+                           side_effect=mutate_after_proof)):
+            with self.assertRaisesRegex(ValueError,'final.*SHA'):
+                c.main()
+        self.assertEqual(1,len(changed))
+        self.assertFalse(output.exists())
+
+    def test_final_group_proof_refuses_change_after_earlier_full_hash(self):
+        from file_system_catalog import publisher_firstunit_discovery as firstunit
+        c=module()
+        output=self.root/'changed-during-final.json'
+        real=firstunit._firstunit_final_digest
+        hashed=[]
+        def mutate_earlier_file_after_later_hash(path,expected):
+            value=real(path,expected)
+            hashed.append(path)
+            if len(hashed)==2:
+                raw=hashed[0].read_bytes()
+                hashed[0].write_bytes(bytes([raw[0]^1])+raw[1:])
+            return value
+        with (patch.object(sys,'argv',self._batch_args(output)),
+              patch.object(firstunit,'_firstunit_final_digest',
+                           side_effect=mutate_earlier_file_after_later_hash)):
+            with self.assertRaisesRegex(ValueError,'final.*changed during group proof'):
+                c.main()
+        self.assertGreaterEqual(len(hashed),2)
+        self.assertFalse(output.exists())
+
+    def test_final_group_byte_budget_refuses_before_new_hash_or_output(self):
+        from file_system_catalog import publisher_firstunit_discovery as firstunit
+        c=module()
+        output=self.root/'byte-limit.json'
+        final=c.final_firstunit_batch_revision_guard
+        def bounded(**kwargs):
+            return final(**kwargs,max_total_bytes=1)
+        with (patch.object(sys,'argv',self._batch_args(output)),
+              patch.object(c,'final_firstunit_batch_revision_guard',side_effect=bounded),
+              patch.object(firstunit,'_firstunit_final_digest') as digest):
+            with self.assertRaisesRegex(ValueError,'final.*byte budget exceeded'):
+                c.main()
+        digest.assert_not_called()
+        self.assertFalse(output.exists())
+
+    def test_final_group_digest_refuses_file_growth_before_read(self):
+        from file_system_catalog import publisher_firstunit_discovery as firstunit
+        path=self.originals['documents/first.md']['original']
+        identity=firstunit._firstunit_file_identity(path)
+        with path.open('ab') as stream:
+            stream.write(b'growth')
+        with self.assertRaisesRegex(ValueError,'changed before group hash'):
+            firstunit._firstunit_final_digest(path,identity)
+
+    def test_empty_batch_return_does_not_claim_source_absence(self):
+        c=module()
+        output=self.root/'no-match-batch.json'
+        args=self._batch_args(output)
+        queryfile=Path(args[args.index('--queries-file')+1])
+        queryfile.write_text(json.dumps({'queries':[
+            {'id':'first','query':'zzzxxyynonexistentterm'},
+            {'id':'second','query':'zzzxxyynonexistentotherterm'},
+        ]}))
+        with patch.object(sys,'argv',args):
+            c.main()
+        result=json.loads(output.read_text())
+        proof=result['final_current_returned_source_revision_check']
+        self.assertEqual(0,proof['returned_occurrences'])
+        self.assertEqual(0,proof['total_source_bytes_rehashed'])
+        self.assertEqual([],proof['verification_records'])
+        self.assertFalse(proof['factual_answer_verified'])
+        self.assertFalse(proof['cross_store_immutable_generation_pinned'])
+
     def test_literal_scoped_cli_reads_only_originals_in_requested_directory(self):
         # A real source-map and native FileDB fixture with a SQL wildcard trap.
         for n,(path,text) in enumerate([

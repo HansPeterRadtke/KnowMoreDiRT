@@ -790,3 +790,62 @@ retrieval recall. A deliberately false statement may retrieve the
 original paper that refutes it. Do not claim cross-database atomic
 source generation across the native FileDB and SQLite source-map.
 Ordinary file and grep search remain usable.
+
+## Final returned-source verification for standalone first-unit batches
+
+The standalone read-only operator
+\`scripts/raspi_publisher_firstunit_discovery.py\` accepts one query or an
+explicit bounded JSON batch (up to 32 questions). Its independent
+literal, Porter, and optional metadata-only ranking channels and their
+per-hit verification remain unchanged. After the last ranked query,
+the reader now closes its initial SQLite connections, opens fresh
+read-only source-map and native FileDB connections, and reloads the
+completed acquisition ledger. It verifies every distinct returned
+original against the exact initially returned source-map revision,
+native file ID, completed receipt, and full original and derivative
+SHA-256. Repeated occurrences of the same original are physically
+hashed once in this final pass. An already-returned source that changes
+during later queries or channels causes the entire batch to fail
+before any result is emitted; it is not silently dropped, reranked,
+or presented as a successful no-match result.
+
+The final pass preflights a one-GiB total byte budget for all distinct
+returned original/derivative pairs, with the existing per-file
+512-MiB limit. It hashes only the preflighted bytes from an opened
+regular-file descriptor and rejects a replaced, expanded, truncated,
+or otherwise changed file. After the full group hashes it checks the
+selected current receipt/source-map/native IDs and file identities
+again. Narrow the question batch or top limit if the final budget is
+exceeded. The additive
+\`final_current_returned_source_revision_check\` field identifies
+returned occurrences, distinct rehashed originals, exact byte totals,
+and each original/derivative SHA and native ID. Zero returned sources
+does not establish that a phrase is absent from the complete corpus.
+
+The final proof is a bounded current-source recheck, not an atomic
+immutable generation across files and separate databases, a new
+physical-page citation, or factual answer verification. This changes
+only the standalone first-unit batch reader; it neither rewrites the
+native index nor changes the separate paired-discovery ranking or
+ordinary folder search. No new publisher rights or source acquisition
+is inferred. A regression with real disposable source files and
+SQLite rows reproduced stale output when acquisition status,
+original/derivative bytes, source-map title or native ID changed
+after an initial hit; the corrected reader refuses the whole output.
+A second regression changes an earlier source after its final hash
+and verifies the last group identity check also refuses it.
+
+A December 10 read-only acceptance on the actual Raspi corpus replayed
+the same eighteen frozen first-unit questions. All 36 independently
+ranked channel lists were identical to the earlier run. The new final
+gate deduplicated 180 returned occurrences into 130 publisher originals
+and rehashed 617,925,171 original/derivative bytes. A separately
+implemented readback independently verified those same source bytes,
+catalogue, completed acquisition receipt, source-map and native file
+identities. The bounded shared-CPU candidate run took 146.124 seconds.
+This is source-provenance acceptance on the test checkout, not a new
+retrieval-accuracy benchmark or deployment into the occupied canonical
+worker checkout. 119 distinct relevant first-unit, paired and
+complete-section regression tests passed. Private source evidence is
+retained in the Raspi Knowledge Library search-audit receipt for this
+turn; no source text or original documents enter Git.
