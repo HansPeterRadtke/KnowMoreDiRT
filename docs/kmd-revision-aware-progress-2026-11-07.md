@@ -252,11 +252,13 @@ beginning** of the desired review interval. The prior interval is
 *not* implicitly covered. Later invocations supply an existing
 owner-private cursor file, which is accepted only when its preceding
 private immutable audit receipt still matches its SHA and recorded
-last event. Before resuming, it additionally demands that the
+last event. For ordinary live-journal resumption it additionally demands that the
 previous exact source-completion cursor is still present in the
 retained systemd journal; if the journal has been vacuumed
 or lost that record, the auditor fails closed instead of
-mistaking an unavailable prior cursor for an empty new page.
+mistaking an unavailable prior cursor for an empty new page. An
+explicitly pinned completion archive, described below, is a distinct
+input source containing previously observed real journal records.
 The program never uses a journal `-n` newest tail,
 never guesses a missing checkpoint, and never silently advances
 past an unverified or oversized original. A failed or stale source
@@ -304,6 +306,42 @@ the previous eight events was replayed. This proves resumable
 retrieval **from that explicitly selected UTC start while the
 systemd journal retains the required records**, not coverage
 of the entire historic journal or all seventeen thousand originals.
+
+### Durable bounded completion-page capture
+
+With an existing verified cursor, the optional
+`--capture-completion-archive /private/audit/capture01.json` captures
+the inclusive journal stream beginning at that exact cursor in one
+bounded read, before source hashing can consume the retention window.
+It requires the actual two source-worker units, valid record identities,
+chronological order and unique journal cursors. The private sibling
+archive contains the anchor and at most twenty-five subsequent records.
+It is written with exclusive publication, file and directory fsync;
+existing files are never replaced. Preserve the resulting SHA256 pin.
+The first bounded source audit then reads the captured records after
+the previous verified cursor.
+
+For later batches use a new receipt filename, the same cursor and
+`--completion-archive /private/audit/capture01.json` together with
+`--completion-archive-sha256 EXACT_SHA256`. Do not pass an initial
+time or both archive modes. The reader requires the exact previous
+verified cursor in the archive and selects only records following it.
+The existing source-acquisition, original/derivative and full native
+summary-graph checks still gate every checkpoint advance. When the
+archive is exhausted the receipt explicitly reports no further
+*captured* events, not an empty live queue. Neither archive mode
+replays a writer, changes a source or invokes a model.
+
+If a fresh capture no longer contains its exact anchor, stop and
+retain the explicit gap; a captured page cannot prove events that
+were never captured. A successful pinned replay survives removal of
+that journal page, but future continuity still requires timely,
+coordinated capture and authoritative completion evidence. This
+operator interface does not install a periodic collector or restart
+the existing workers. Keep the archived records and all successful
+receipts; do not silently replace earlier historical checkpoints.
+No automatic fallback to an archive or guess of a missing identity
+is permitted.
 
 The audit is strictly read-only toward original library/source-map/
 FileDB content: it neither downloads papers nor invokes a model nor

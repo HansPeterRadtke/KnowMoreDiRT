@@ -225,6 +225,44 @@ class IncrementalNativeOriginalJournalCursorTests(TestCase):
             self.cli('must-not-create2.json',events=[event(2,'books/b.pdf')])
         self.assertFalse((self.root/'must-not-create2.json').exists())
 
+    def test_pinned_archive_resume_uses_same_source_proof_and_no_live_journal(self):
+        from file_system_catalog import completion_journal_archive as archive
+        a=event(1,'books/a.pdf'); b=event(2,'books/b.pdf'); c=event(3,'books/a.pdf')
+        self.cli('page1.json',first=True,events=[a])
+        path=self.root/'archive.json'
+        lines=[json.dumps({'__CURSOR':e.cursor,
+                           '__REALTIME_TIMESTAMP':str(e.journal_timestamp_us),
+                           '_SYSTEMD_UNIT':archive.SOURCE_UNITS[0],
+                           'MESSAGE':archive.PREFIX+e.recorded_utc+' '+e.source_path})+'\n'
+               for e in [a,b,c]]
+        with mock.patch.object(archive,'capture_records',return_value=lines):
+            sha=archive.capture_archive(path,anchor=a.cursor)
+        def run(name):
+            args=['raspi_incremental_summary_integrity.py',
+                  '--source-map',str(self.source),'--native-db',str(self.native),
+                  '--original-root',str(self.org),'--derived-root',str(self.der),
+                  '--completed-ledger',str(self.ledger),'--cursor-file',str(self.cursor),
+                  '--output',str(self.root/name),'--batch-size','1',
+                  '--completion-archive',str(path),'--completion-archive-sha256',sha]
+            with mock.patch.object(self.mod,'journal_page',side_effect=AssertionError('live journal not allowed')), \
+                 mock.patch.object(self.mod,'audit_current_source_tree',
+                    side_effect=lambda **kw:{'original_path':kw['original_path'],
+                       'current_native_summary_nodes_fully_verified':3}), \
+                 mock.patch.object(sys,'argv',args),mock.patch('builtins.print'):
+                self.mod.main()
+            return json.loads((self.root/name).read_bytes())
+        r1=run('archived-1.json')
+        self.assertEqual(b.cursor,r1['last_event_cursor'])
+        self.assertFalse(r1['completion_archive_proof']['captured_range_exhausted'])
+        r2=run('archived-2.json')
+        self.assertEqual(c.cursor,r2['last_event_cursor'])
+        self.assertTrue(r2['completion_archive_proof']['captured_range_exhausted'])
+        before=self.cursor.read_bytes()
+        empty=run('archived-empty.json')
+        self.assertTrue(empty['no_further_captured_completion_events'])
+        self.assertNotIn('no_new_original_completions_observed',empty)
+        self.assertEqual(before,self.cursor.read_bytes())
+
     def test_missing_cursor_refuses_implicit_start_and_existing_receipt(self):
         with mock.patch.object(sys,'argv',[
               'raspi_incremental_summary_integrity.py',

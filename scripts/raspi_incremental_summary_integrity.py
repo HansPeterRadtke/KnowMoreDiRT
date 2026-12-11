@@ -41,6 +41,7 @@ from file_system_catalog.recent_source_tree_audit import (
     audit_current_source_tree,MAX_SOURCE_BYTES,MAX_EXTENDED_SOURCE_BYTES,
 )
 from raspi_recent_summary_integrity import ledger_receipts
+from file_system_catalog.completion_journal_archive import capture_archive, read_archive
 
 PROJECT='owner-20261101-knowledge-library-growth-newchat'
 CURSOR_SCHEMA='kmd.private_read_only_completed_original_journal_cursor.v1'
@@ -276,6 +277,13 @@ def main()->None:
         parser.add_argument('--'+arg,type=Path,required=True)
     parser.add_argument('--initial-since',default=None,
                         help='Exact initial UTC start: YYYY-MM-DD HH:MM:SS, only if no cursor')
+    archive=parser.add_mutually_exclusive_group()
+    archive.add_argument('--capture-completion-archive',type=Path,
+                         help='Capture a new durable inclusive journal page before verifying its first bounded batch')
+    archive.add_argument('--completion-archive',type=Path,
+                         help='Resume from an explicitly pinned, previously captured completion page')
+    parser.add_argument('--completion-archive-sha256',
+                        help='Required SHA256 pin for an existing completion archive')
     parser.add_argument('--batch-size',type=int,default=10)
     parser.add_argument('--max-original-mib',type=int,
                         default=MAX_SOURCE_BYTES//(1024**2))
@@ -288,6 +296,14 @@ def main()->None:
     if (a.cursor_file.parent!=output.parent or a.cursor_file==output
             or a.cursor_file.is_symlink()):
         raise ValueError('cursor and receipt must be separate files in same owner-private directory')
+    archive_path=a.capture_completion_archive or a.completion_archive
+    if archive_path is not None:
+        if (a.initial_since is not None or not a.cursor_file.is_file()
+                or archive_path.parent != output.parent
+                or archive_path in (output,a.cursor_file)):
+            raise ValueError('archive requires existing verified cursor and distinct private sibling file')
+    if bool(a.completion_archive)!=bool(a.completion_archive_sha256):
+        raise ValueError('existing completion archive requires explicit SHA256 pin')
     with exclusive_private_cursor_auditor(a.cursor_file):
         run_incremental_batch(a,output)
 
@@ -298,7 +314,20 @@ def run_incremental_batch(a,arg_output:Path) -> None:
     for p in (a.source_map,a.native_db):
         if not p.is_file() or p.is_symlink():
             raise ValueError('canonical source map and KMD FileDB must be regular files')
-    entries=journal_page(previous=previous,initial_since=a.initial_since,limit=a.batch_size)
+    archive_proof=None
+    if a.capture_completion_archive or a.completion_archive:
+        if previous is None:
+            raise ValueError('completion archive cannot establish initial history')
+        archive_path=a.capture_completion_archive or a.completion_archive
+        digest=a.completion_archive_sha256
+        if a.capture_completion_archive:
+            digest=capture_archive(archive_path,anchor=previous['last_successful_event_cursor'])
+            print('DURABLE_COMPLETION_PAGE_CAPTURED',digest,flush=True)
+        entries,archive_proof=read_archive(
+            archive_path,expected_sha256=digest,
+            previous_cursor=previous['last_successful_event_cursor'],limit=a.batch_size)
+    else:
+        entries=journal_page(previous=previous,initial_since=a.initial_since,limit=a.batch_size)
     if not entries:
         # This is a valid no-change source observation, NOT a completed
         # audit or a cursor advanced past nonexistent original files.
@@ -313,8 +342,14 @@ def run_incremental_batch(a,arg_output:Path) -> None:
                  'all_selected_originals_verified':False,'cursor_advanced':False,
                  'no_new_original_completions_observed':True,
                  'canonical_source_map_and_native_index_queried_read_only':True}
+        if archive_proof is not None:
+            # Do not present exhaustion of a frozen capture as an empty live queue.
+            payload.pop('no_new_original_completions_observed')
+            payload['no_further_captured_completion_events']=True
+            payload['completion_archive_proof']=archive_proof
         write_exclusive_json(output,payload)
-        print('SOURCE_COMPLETION_NO_NEW_JOURNAL_EVENTS_CURSOR_UNCHANGED',flush=True)
+        print('SOURCE_COMPLETION_NO_FURTHER_CAPTURED_EVENTS_CURSOR_UNCHANGED'
+              if archive_proof is not None else 'SOURCE_COMPLETION_NO_NEW_JOURNAL_EVENTS_CURSOR_UNCHANGED',flush=True)
         return
     receipt_sha,_=ledger_receipts(a.completed_ledger)
     # This is an approved receipt mapping, not one composite database
@@ -373,6 +408,8 @@ def run_incremental_batch(a,arg_output:Path) -> None:
         'no_new_download_model_query_or_native_writer':True,
         'checks':checked,
     }
+    if archive_proof is not None:
+        payload['completion_archive_proof']=archive_proof
     report_sha=write_exclusive_json(output,payload)
     if all_good:
         state={'schema':CURSOR_SCHEMA,'project':PROJECT,
