@@ -143,18 +143,15 @@ def capture_archive(path, *, anchor):
     return hashlib.sha256(raw).hexdigest()
 
 
-def read_archive(path, *, expected_sha256, previous_cursor, limit):
-    """Resume only from an exact anchor inside an explicitly pinned archive.
+def inspect_archive(path, *, expected_sha256):
+    """Read all validated records of one bounded, explicitly pinned private capture.
 
-    No live journal access occurs here. Absence of further records only
-    establishes exhaustion of the captured page, not live queue emptiness.
+    No live journal or source database access occurs. The returned event
+    identities are observation evidence, not completed source audits.
     """
-    validate_cursor(previous_cursor)
     if (not isinstance(expected_sha256, str)
             or not DIGEST.fullmatch(expected_sha256)):
         raise ValueError('completion archive requires exact SHA256 pin')
-    if type(limit) is not int or not 1 <= limit <= MAX_EVENTS_PER_BATCH:
-        raise ValueError('invalid archived completion batch size')
     path = _private_parent(path)
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as f:
@@ -175,11 +172,6 @@ def read_archive(path, *, expected_sha256, previous_cursor, limit):
     events = _validated_records(obj.get('records'))
     if events[0].cursor != obj.get('anchor'):
         raise ValueError('completion archive first record is not its declared anchor')
-    indices = [i for i, event in enumerate(events) if event.cursor == previous_cursor]
-    if len(indices) != 1:
-        raise ValueError('previous verified cursor absent from pinned completion archive')
-    start = indices[0] + 1
-    selected = events[start:start + limit]
     proof = {
         'scope': 'explicitly pinned previously observed bounded completion journal page; not live queue or history completeness',
         'archive_path': str(path),
@@ -187,8 +179,35 @@ def read_archive(path, *, expected_sha256, previous_cursor, limit):
         'archive_anchor_cursor': events[0].cursor,
         'archive_last_cursor': events[-1].cursor,
         'archive_record_count_including_anchor': len(events),
+        # Include the producer unit and exact journal message in shared
+        # record identity; key ordering of journalctl JSON is not semantic.
+        'archive_record_identity_sha256': [
+            hashlib.sha256(json.dumps(json.loads(line), sort_keys=True,
+                ensure_ascii=False, separators=(',', ':')).encode('utf8')).hexdigest()
+            for line in obj['records']
+        ],
+    }
+    return events, proof
+
+
+def read_archive(path, *, expected_sha256, previous_cursor, limit):
+    """Resume only from an exact anchor inside an explicitly pinned archive.
+
+    No live journal access occurs here. Absence of further records only
+    establishes exhaustion of the captured page, not live queue emptiness.
+    """
+    validate_cursor(previous_cursor)
+    if type(limit) is not int or not 1 <= limit <= MAX_EVENTS_PER_BATCH:
+        raise ValueError('invalid archived completion batch size')
+    events, proof = inspect_archive(path, expected_sha256=expected_sha256)
+    indices = [i for i, event in enumerate(events) if event.cursor == previous_cursor]
+    if len(indices) != 1:
+        raise ValueError('previous verified cursor absent from pinned completion archive')
+    start = indices[0] + 1
+    selected = events[start:start + limit]
+    proof.update({
         'previous_cursor_position': start - 1,
         'selected_event_cursors': [event.cursor for event in selected],
         'captured_range_exhausted': start + len(selected) == len(events),
-    }
+    })
     return selected, proof

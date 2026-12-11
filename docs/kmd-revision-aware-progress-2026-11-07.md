@@ -343,6 +343,35 @@ receipts; do not silently replace earlier historical checkpoints.
 No automatic fallback to an archive or guess of a missing identity
 is permitted.
 
+#### Capture independently of slow source auditing
+
+The optional `scripts/raspi_capture_completion_page.py` operator
+preserves a bounded live journal page with a separate immutable receipt
+before the potentially slow original/native-graph audit. Invoke it with
+`--cursor-file`, `--archive`, and `--output` in the same private
+directory. The previous successful audit receipt must still validate.
+If there is an unaudited capture backlog, repeat
+`--previous-archive PATH SHA256` for the ordered pinned chain (at most
+sixteen pages). The first page must include the verified audit anchor;
+later pages must share the exact final record of the preceding page,
+including its journal unit and message. A gap, mismatched shared record,
+duplicate non-anchor event, or missing live anchor fails closed. New
+capture bytes and receipts are exclusively published. The observation
+watermark can advance while the verified audit cursor remains unchanged.
+Capture is serialized with the existing private audit lock.
+
+Use the existing incremental auditor with each exact pinned archive
+and fresh receipt names to verify source graphs and advance the actual
+audit cursor. Capture alone never certifies a source graph or a missing
+historical event. This bounded operator requires existing managed-job
+admission; it does not install a periodic collector or restart a worker.
+The live December 11 test captured two new completion events without
+changing the verified cursor, then verified both original sources and
+fifty-one native summary nodes from the pinned archive. The next empty
+archived read did not advance the cursor. Thirty-one related regression
+tests passed. The earlier unverified interval remains explicit.
+
+
 The audit is strictly read-only toward original library/source-map/
 FileDB content: it neither downloads papers nor invokes a model nor
 writes summary vectors. Each audit receipt and checkpoint is local,
