@@ -526,3 +526,43 @@ refusal. No historical missing-event inference, publisher file change,
 native raw-vector write or worker restart. Use the actual captured
 archive SHA for each source audit. A finite live collector pilot is
 separate from permanent scheduled lifecycle admission.
+
+
+### Canonical pinned spool audit driver (December 12)
+
+Use `scripts/raspi_audit_completion_spool.py` instead of copying
+the per-turn pinned archive audit loop. Supply
+`--pinned-archives-json` with an owner-private ordered array of
+exact path/SHA256 pairs, beginning with the original spool seed
+and followed by every linked page through the intended boundary.
+Use absolute canonical sibling paths for archives and the verified
+cursor. The driver accepts the same original-root, derived-root,
+completed-ledger, source-map and native-db arguments as the
+incremental auditor. Under its existing cursor lock it validates the
+entire pinned chain before processing any source, refuses gaps,
+duplicate records or changed shared anchors, and selects only events
+after the current verified cursor. Each invocation is bounded to
+at most 25 events and uses the existing incremental source auditor
+as the only source-graph and cursor writer. Each new receipt has a
+stable name derived from the exact archive SHA and starting cursor,
+so an interrupted publication does not silently replay a batch
+under another turn's name. Reconcile an existing uncertain receipt
+or pending cursor update before further attempts. A successful
+source audit can advance the verified cursor; the collector never
+advances it. `--check-only` validates the pinned range and returns
+the pending count without advancing or writing a source receipt.
+Exhaustion means only the frozen pinned range is exhausted.
+
+The maintenance regression passed 82 tests, including the driver's
+bounded cross-page resume, wrong later pin before any first-page
+effect, interrupted receipt refusal and failed-source behavior.
+The subsequent real run audited four previously unprocessed
+automatically captured pages, independently verifying four originals
+and fifteen native summary nodes, advancing the cursor from 83 to
+87. A fresh check-only read found zero remaining events in that
+exact pinned chain. The earlier maintenance audit verified two
+more originals and eight nodes (81 to 83). The original pre-gap
+checkpoint remains separate. These checks do not install a permanent
+scheduler, reconstruct historical missing events or validate the
+factual accuracy of generated summaries. Existing collector and
+summary workers remain untouched.
