@@ -480,3 +480,49 @@ lock longer than five seconds: a valid original returned once it
 was released, while a source revision committed during the wait
 correctly failed closed. The CLI preserves the original independent
 source and summary ranks and does not change either index or writer.
+
+
+#### Bounded broker-managed completion observation spool (December 12)
+
+The optional `scripts/raspi_completion_capture_spool.py` repeatedly
+preserves retained completion events independently of the source-audit
+checkpoint. Use the existing managed-job admission. Supply the actual
+verified `--cursor-file`, an explicitly SHA-pinned `--seed-archive`
+whose last event is that verified cursor, `--seed-sha256`, and one
+private epoch-specific `--prefix completion-spool-NAME`. All files
+must be private siblings of the verified cursor. For subsequent
+restarts use the same seed and prefix; the verified audit cursor
+must remain within this chain. Do not start a parallel live-journal
+capture or different spool chain in this epoch. Audit the existing
+spool archives separately using the pinned archive reader.
+
+Every new page contains the exact previous archive digest, seed
+digest, sequence number and bounded observed journal records in one
+exclusive, fsynced atomic publication. There is no separate mutable
+observation cursor to lose after the archive write. Restart validates
+the existing chain, shared record, chronological order and duplicate
+non-anchor events before reading new live events. The single epoch
+lock refuses concurrent spool owners; another prefix, missing page,
+changed chain, invalid audit anchor or missing retained journal anchor
+fails closed. The final observed archive requires an independently
+retained SHA pin for stronger identity evidence; this private file
+chain is not authentication against a privileged writer. No archive
+is created on an empty observation. There are at most 256 new archive
+pages, 25 new events per page, a 32 GiB free-space reserve, a 10–300
+second polling interval and at most six hours per invocation.
+`--once` captures at most one page. Broker booking expiry and actual
+process lifecycle are separate; an expired booking is not a permanent
+service. Do not infer continuous history during a gap or beyond the
+last observed page.
+
+The first admitted native run preserved two real events in a single
+new archive without changing the audit cursor. A separate pinned
+audit verified two originals and six summary nodes, advanced the
+separate epoch from 72 to 74, and an empty replay retained the cursor.
+Forty related regression tests pass, including interruption immediately
+after atomic archive publication, exact resume after the audit advances,
+duplicate/gap/changed-anchor rejection and concurrent ownership
+refusal. No historical missing-event inference, publisher file change,
+native raw-vector write or worker restart. Use the actual captured
+archive SHA for each source audit. A finite live collector pilot is
+separate from permanent scheduled lifecycle admission.

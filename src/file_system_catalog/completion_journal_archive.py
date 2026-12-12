@@ -112,16 +112,46 @@ def _private_parent(path):
     return path
 
 
-def capture_archive(path, *, anchor):
-    """Publish immutable capture bytes atomically without replacing a file."""
+CHAIN_SCHEMA = 'kmd.private_completion_capture_chain.v1'
+
+
+def _validate_chain(chain):
+    if (not isinstance(chain, dict)
+            or set(chain) != {'schema', 'sequence', 'seed_archive_sha256',
+                              'previous_archive_sha256'}
+            or chain['schema'] != CHAIN_SCHEMA
+            or type(chain['sequence']) is not int
+            or not 1 <= chain['sequence'] <= 999999
+            or any(not isinstance(chain[k], str) or not DIGEST.fullmatch(chain[k])
+                   for k in ('seed_archive_sha256', 'previous_archive_sha256'))):
+        raise ValueError('invalid completion capture chain identity')
+    return chain
+
+
+def record_identity_sha256(line):
+    return hashlib.sha256(json.dumps(json.loads(line), sort_keys=True,
+        ensure_ascii=False, separators=(',', ':')).encode('utf8')).hexdigest()
+
+
+def publish_observed_archive(path, *, anchor, records, chain=None):
+    """Persist one already observed bounded page as a single immutable file.
+
+    Optional chain metadata belongs to the same atomic publication as the
+    journal records. It is not a separate cursor or source-audit receipt.
+    """
     path = _private_parent(path)
     if path.exists() or path.is_symlink():
         raise ValueError('completion archive already exists; preserve it')
-    records = capture_records(anchor)
+    validate_cursor(anchor)
+    events = _validated_records(records)
+    if events[0].cursor != anchor:
+        raise ValueError('observed completion page anchor mismatch')
     payload = {'schema': SCHEMA, 'project': PROJECT,
                'captured_utc': datetime.now(timezone.utc).isoformat(),
                'anchor': anchor, 'source_units': list(SOURCE_UNITS),
                'records': records}
+    if chain is not None:
+        payload['capture_chain'] = _validate_chain(chain)
     raw = (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf8')
     if not 1 <= len(raw) <= MAX_ARCHIVE_BYTES:
         raise ValueError('completion archive byte bound exceeded')
@@ -141,6 +171,15 @@ def capture_archive(path, *, anchor):
     finally:
         Path(tmp).unlink(missing_ok=True)
     return hashlib.sha256(raw).hexdigest()
+
+
+def capture_archive(path, *, anchor):
+    """Capture and publish immutable bytes without replacing an existing file."""
+    path = _private_parent(path)
+    if path.exists() or path.is_symlink():
+        raise ValueError('completion archive already exists; preserve it')
+    return publish_observed_archive(path, anchor=anchor,
+                                    records=capture_records(anchor))
 
 
 def inspect_archive(path, *, expected_sha256):
@@ -182,11 +221,11 @@ def inspect_archive(path, *, expected_sha256):
         # Include the producer unit and exact journal message in shared
         # record identity; key ordering of journalctl JSON is not semantic.
         'archive_record_identity_sha256': [
-            hashlib.sha256(json.dumps(json.loads(line), sort_keys=True,
-                ensure_ascii=False, separators=(',', ':')).encode('utf8')).hexdigest()
-            for line in obj['records']
+            record_identity_sha256(line) for line in obj['records']
         ],
     }
+    if 'capture_chain' in obj:
+        proof['capture_chain'] = _validate_chain(obj['capture_chain'])
     return events, proof
 
 
