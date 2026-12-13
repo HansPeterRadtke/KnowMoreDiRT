@@ -509,8 +509,23 @@ retained SHA pin for stronger identity evidence; this private file
 chain is not authentication against a privileged writer. No archive
 is created on an empty observation. There are at most 256 new archive
 pages, 25 new events per page, a 32 GiB free-space reserve, a 10–300
-second polling interval and at most six hours per invocation.
-`--once` captures at most one page. Broker booking expiry and actual
+second polling interval and at most six hours per verification window.
+`--once` captures at most one page. The default finite invocation
+still stops at its original time bound. Explicit `--continuous` is
+only for a normally admitted, preemptible long-lived managed job,
+without a forced booking end time. It holds the single epoch lock
+across successive bounded windows, revalidates the entire existing
+chain and current successful audit receipt at each boundary, and
+compares the exact in-memory tail identity before observing more
+records. It never advances the audit cursor. A stop request exits
+the loop; altered tail, missing anchor, archive page bound and disk
+reserve retain their original refusal behavior. Do not start it
+alongside the previous live collector; confirm its terminal native
+identity and exact archive anchor before the admitted successor.
+The 256-page cap is unchanged. This removes the periodic time
+shutdown only; safe audited chain rollover remains a separate
+requirement. A source change or registration is not live operation.
+Broker booking expiry and actual
 process lifecycle are separate; an expired booking is not a permanent
 service. Do not infer continuous history during a gap or beyond the
 last observed page.

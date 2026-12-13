@@ -151,4 +151,73 @@ class CompletionSpoolTests(unittest.TestCase):
         self.assertEqual(before,self.cursor.read_bytes())
 
 
+    def test_continuous_windows_keep_lock_and_resume_exact_tail(self):
+        s=self.new();before=self.cursor.read_bytes()
+        clock=[0];stopped=threading.Event()
+        class Stop:
+            def is_set(self):return stopped.is_set()
+            def wait(self,delay):
+                clock[0]+=delay
+                if clock[0]>=30:stopped.set()
+        calls=[]
+        def capture(anchor):
+            calls.append(anchor)
+            with self.assertRaisesRegex(ValueError,'already active'):
+                with spool._spool_lock(s.root,s.prefix):pass
+            i=len(calls)+1
+            return [line(i),line(i+1)]
+        with mock.patch.object(spool.time,'monotonic',side_effect=lambda:clock[0]),mock.patch.object(archive,'capture_records',side_effect=capture),mock.patch.object(spool,'emit') as emit:
+            spool.run(s,once=False,poll_seconds=10,duration_seconds=10,stop=Stop(),continuous=True)
+        self.assertEqual(calls,[cursor(2),cursor(3),cursor(4)])
+        events=[x.args[0]['event'] for x in emit.call_args_list]
+        self.assertEqual(events.count('completion_spool_ready'),1)
+        self.assertEqual(events.count('completion_spool_window_reverified'),2)
+        self.assertEqual(events.count('completion_page_preserved'),3)
+        self.assertEqual(events[-1],'completion_spool_stopped')
+        self.assertEqual(self.cursor.read_bytes(),before)
+        self.assertEqual(self.new().restore()['total_events_audited'],2)
+        self.assertEqual(s.sequence,3)
+
+    def test_continuous_revalidation_refuses_changed_unpinned_tail(self):
+        s=self.new();clock=[0]
+        class Stop:
+            def is_set(self):return False
+            def wait(self,delay):
+                clock[0]+=delay
+                p=s.name(1)
+                raw=json.loads(p.read_bytes())
+                raw['captured_utc']='2026-12-11T03:01:00+00:00'
+                p.write_text(json.dumps(raw))
+        with mock.patch.object(spool.time,'monotonic',side_effect=lambda:clock[0]),mock.patch.object(archive,'capture_records',return_value=[line(2),line(3)]) as capture,mock.patch.object(spool,'emit'):
+            with self.assertRaisesRegex(ValueError,'tail changed'):
+                spool.run(s,once=False,poll_seconds=10,duration_seconds=10,stop=Stop(),continuous=True)
+        self.assertEqual(capture.call_count,1)
+        self.assertFalse(s.name(2).exists())
+
+    def test_continuous_windows_do_not_raise_archive_bound(self):
+        s=self.new(max_pages=1);clock=[0]
+        class Stop:
+            def is_set(self):return False
+            def wait(self,delay):clock[0]+=delay
+        with mock.patch.object(spool.time,'monotonic',side_effect=lambda:clock[0]),mock.patch.object(archive,'capture_records',return_value=[line(2),line(3)]) as capture,mock.patch.object(spool,'emit'):
+            with self.assertRaisesRegex(ValueError,'page bound'):
+                spool.run(s,once=False,poll_seconds=10,duration_seconds=10,stop=Stop(),continuous=True)
+        self.assertEqual(capture.call_count,1)
+        self.assertFalse(s.name(2).exists())
+
+    def test_finite_window_still_stops_and_invalid_lifetime_refuses(self):
+        s=self.new();clock=[0]
+        class Stop:
+            def is_set(self):return False
+            def wait(self,delay):clock[0]+=delay
+        with mock.patch.object(spool.time,'monotonic',side_effect=lambda:clock[0]),mock.patch.object(archive,'capture_records',return_value=[line(2)]) as capture,mock.patch.object(spool,'emit') as emit:
+            spool.run(s,once=False,poll_seconds=10,duration_seconds=10,stop=Stop())
+        self.assertEqual(capture.call_count,1)
+        self.assertEqual(emit.call_args_list[-1].args[0]['event'],'completion_spool_stopped')
+        with self.assertRaisesRegex(ValueError,'single capture'):
+            spool.run(s,once=True,poll_seconds=10,duration_seconds=10,stop=Stop(),continuous=True)
+        with self.assertRaisesRegex(ValueError,'bounded collector'):
+            spool.run(s,once=False,poll_seconds=10,duration_seconds=21601,stop=Stop(),continuous=True)
+
+
 if __name__=='__main__':unittest.main()

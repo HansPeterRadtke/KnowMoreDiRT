@@ -181,7 +181,11 @@ def emit(event):
     print(json.dumps(event, sort_keys=True), flush=True)
 
 
-def run(spool, *, once, poll_seconds, duration_seconds, stop):
+def run(spool, *, once, poll_seconds, duration_seconds, stop, continuous=False):
+    if once and continuous:
+        raise ValueError('single capture cannot use continuous windows')
+    if not 10 <= poll_seconds <= 300 or not 1 <= duration_seconds <= 21600:
+        raise ValueError('poll or duration outside bounded collector policy')
     with _spool_lock(spool.root, spool.prefix):
         current = spool.restore()
         emit({'event': 'completion_spool_ready', 'sequence': spool.sequence,
@@ -189,7 +193,27 @@ def run(spool, *, once, poll_seconds, duration_seconds, stop):
               'verified_audit_events_at_start': current['total_events_audited']})
         end = time.monotonic() + duration_seconds
         last_health = None
-        while not stop.is_set() and time.monotonic() < end:
+        while not stop.is_set():
+            if time.monotonic() >= end:
+                if not continuous:
+                    break
+                # A continuous admitted job retains the one epoch lock and
+                # revalidates the bounded chain at each window boundary.
+                # A changed last page must not be accepted as a fresh seed.
+                tail = (spool.sequence, spool.last, spool.last_record,
+                        spool.previous_sha)
+                current = spool.restore()
+                if tail != (spool.sequence, spool.last, spool.last_record,
+                            spool.previous_sha):
+                    raise ValueError('continuous spool tail changed at window boundary')
+                if stop.is_set():
+                    break
+                emit({'event': 'completion_spool_window_reverified',
+                      'sequence': spool.sequence,
+                      'archive_sha256': spool.previous_sha,
+                      'watermark_cursor': spool.last.cursor,
+                      'verified_audit_events': current['total_events_audited']})
+                end = time.monotonic() + duration_seconds
             result = spool.step()
             if result is not None:
                 emit(result)
@@ -219,7 +243,10 @@ def main():
     parser.add_argument('--seed-archive', required=True, type=Path)
     parser.add_argument('--seed-sha256', required=True)
     parser.add_argument('--prefix', required=True)
-    parser.add_argument('--once', action='store_true')
+    lifetime = parser.add_mutually_exclusive_group()
+    lifetime.add_argument('--once', action='store_true')
+    lifetime.add_argument('--continuous', action='store_true',
+                          help='Repeat bounded verification windows within an explicitly admitted long-lived job; retain all archive and storage guards')
     parser.add_argument('--poll-seconds', type=int, default=30)
     parser.add_argument('--duration-seconds', type=int, default=3600)
     args = parser.parse_args()
@@ -231,7 +258,7 @@ def main():
     spool = Spool(cursor_file=args.cursor_file, seed_archive=args.seed_archive,
                   seed_sha256=args.seed_sha256, prefix=args.prefix)
     run(spool, once=args.once, poll_seconds=args.poll_seconds,
-        duration_seconds=args.duration_seconds, stop=stop)
+        duration_seconds=args.duration_seconds, stop=stop, continuous=args.continuous)
 
 
 if __name__ == '__main__':
