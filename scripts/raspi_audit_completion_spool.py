@@ -14,6 +14,8 @@ import json
 import os
 from pathlib import Path
 import stat
+import sqlite3
+from contextlib import closing
 import sys
 from types import SimpleNamespace
 
@@ -21,8 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from file_system_catalog.completion_journal_archive import CHAIN_SCHEMA, inspect_archive
-from file_system_catalog.incremental_source_completion import MAX_EVENTS_PER_BATCH
-from file_system_catalog.recent_source_tree_audit import MAX_EXTENDED_SOURCE_BYTES
+from file_system_catalog.incremental_source_completion import MAX_EVENTS_PER_BATCH, latest_source_events
+from file_system_catalog.recent_source_tree_audit import MAX_EXTENDED_SOURCE_BYTES, MAX_DERIVED_BYTES
+from file_system_catalog.source_review_audit import safe_file
 from raspi_incremental_summary_integrity import (
     REPORT_SCHEMA, ensure_private_new_file, exclusive_private_cursor_auditor,
     run_incremental_batch, validated_cursor,
@@ -80,12 +83,94 @@ def verify_chain(cursor_file, pins):
     return seed_anchor, pages
 
 
+SIZE_REFUSAL = 'ValueError: original or derivative exceeds independent byte audit limit'
+
+
+def reconcile_size_refusal(a, current, path, digest, entries, failed):
+    """Authorize a distinct verification only for a proven noncommitted size refusal.
+
+    This does not change ordinary receipt refusal or recover an uncertain
+    success. The previous explicit bound of legacy receipts must be supplied
+    from their actual retained invocation. The new bound stays within the
+    existing streaming original-byte maximum.
+    """
+    pin = getattr(a, 'reconcile_size_refusal_sha256', None)
+    old_mib = getattr(a, 'previous_max_original_mib', None)
+    if (not isinstance(pin, str) or type(old_mib) is not int
+            or not 1 <= old_mib < a.max_original_mib
+            or failed.is_symlink() or not failed.is_file()
+            or failed.stat().st_uid != os.getuid()
+            or stat.S_IMODE(failed.stat().st_mode) != 0o600
+            or not 1 <= failed.stat().st_size <= 4*1024*1024):
+        raise ValueError('require exact private known size-refusal receipt and increased bounded limit')
+    raw = failed.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError('size-refusal receipt pin mismatch')
+    z = json.loads(raw)
+    expected = [e.cursor for e in entries]
+    selected = latest_source_events(entries)
+    checks = z.get('checks')
+    if (z.get('schema') != REPORT_SCHEMA or z.get('project') != current['project']
+            or z.get('cursor_advanced') is not False
+            or z.get('all_selected_originals_verified') is not False
+            or z.get('previous_cursor') != current['last_successful_event_cursor']
+            or z.get('first_event_cursor') != expected[0]
+            or z.get('last_event_cursor') != expected[-1]
+            or z.get('selected_completion_events') != len(entries)
+            or z.get('selected_unique_source_paths') != len(selected)
+            or z.get('publisher_original_files_and_derived_files_unchanged') is not True
+            or z.get('no_new_download_model_query_or_native_writer') is not True
+            or z.get('completion_archive_proof', {}).get('archive_path') != str(path)
+            or z.get('completion_archive_proof', {}).get('archive_sha256') != digest
+            or z.get('completion_archive_proof', {}).get('selected_event_cursors') != expected
+            or z.get('max_original_mib', old_mib) != old_mib
+            or not isinstance(checks, list) or len(checks) != len(selected)):
+        raise ValueError('receipt is not an exact noncommitted size-limited batch')
+    by_cursor = {q.get('source_event_cursor'): q for q in checks}
+    if set(by_cursor) != {e.cursor for e in selected}:
+        raise ValueError('size-refusal receipt has inconsistent source checks')
+    failures = []
+    with closing(sqlite3.connect(a.source_map.resolve().as_uri()+'?mode=ro', uri=True, timeout=20)) as sm:
+        sm.execute('PRAGMA query_only=ON')
+        for e in selected:
+            q = by_cursor[e.cursor]
+            if q.get('status') == 'verified':
+                if q.get('original_path') != e.source_path:
+                    raise ValueError('verified peer source identity mismatch')
+                continue
+            if (q.get('status') != 'not_currently_verified' or q.get('source_path') != e.source_path
+                    or q.get('must_not_advance_cursor') is not True or q.get('reason') != SIZE_REFUSAL):
+                raise ValueError('only exact size refusals are eligible for reconciliation')
+            row = sm.execute("SELECT original_bytes,derived_path FROM originals WHERE source_path=? AND status='complete'", (e.source_path,)).fetchall()
+            if len(row) != 1:
+                raise ValueError('size-refused original no longer uniquely mapped')
+            original = safe_file(a.original_root,e.source_path)
+            derivative = safe_file(a.derived_root,row[0][1])
+            size = original.stat().st_size
+            if (size != row[0][0] or not old_mib*1024**2 < size <= a.max_original_mib*1024**2
+                    or derivative.stat().st_size > MAX_DERIVED_BYTES):
+                raise ValueError('actual original size does not establish a corrected bounded limit')
+            failures.append({'source':e.source_path,'original_bytes':size})
+    if not failures:
+        raise ValueError('no size refusal to reconcile')
+    return {'failed_receipt':str(failed),'failed_receipt_sha256':pin,
+            'previous_max_original_mib':old_mib,'previous_bound_recorded_in_receipt':'max_original_mib' in z,
+            'new_max_original_mib':a.max_original_mib,'size_refusals':failures,
+            'prior_successful_receipt_sha256':current['last_successful_original_receipt_sha256'],
+            'scope':'Distinct read-only verification under existing explicit larger streaming bound; no failed receipt or uncertain effect replay.'}
+
+
 def audit_spool(a, pins):
     if (type(a.max_events) is not int or not 1 <= a.max_events <= MAX_EVENTS_PER_BATCH
             or type(a.batch_size) is not int or not 1 <= a.batch_size <= MAX_EVENTS_PER_BATCH
             or type(a.max_original_mib) is not int
             or not 1 <= a.max_original_mib <= MAX_EXTENDED_SOURCE_BYTES // (1024**2)):
         raise ValueError('bounded audit event, batch and original byte limits required')
+    reconcile = getattr(a, 'reconcile_size_refusal_sha256', None)
+    if bool(reconcile) != (getattr(a, 'previous_max_original_mib', None) is not None):
+        raise ValueError('reconciliation requires both failure pin and previous bound')
+    if reconcile and (a.check_only or a.max_events != a.batch_size):
+        raise ValueError('reconcile exactly one bounded failed batch')
     if not a.cursor_file.is_file():
         raise ValueError('spool audit requires existing verified cursor')
     with exclusive_private_cursor_auditor(a.cursor_file):
@@ -118,13 +203,22 @@ def audit_spool(a, pins):
                     # of the caller's turn, batch size or retry request.
                     key = hashlib.sha256((digest+'\n'+ids[pos]).encode()).hexdigest()
                     output = a.cursor_file.parent / ('spool-audit-'+key+'.json')
+                    reconciliation = None
+                    if reconcile:
+                        reconciliation = reconcile_size_refusal(a, current, path, digest,
+                            rows[pos+1:pos+1+count], output)
+                        # One deterministic successor per exact failed receipt,
+                        # independent of a further changed limit or turn.
+                        recovery_key = hashlib.sha256((key+'\n'+reconcile).encode()).hexdigest()
+                        output = a.cursor_file.parent / ('spool-reconciled-size-'+recovery_key+'.json')
                     ensure_private_new_file(output)
                     args = SimpleNamespace(source_map=a.source_map, native_db=a.native_db,
                         original_root=a.original_root, derived_root=a.derived_root,
                         completed_ledger=a.completed_ledger, cursor_file=a.cursor_file,
                         initial_since=None, capture_completion_archive=None,
                         completion_archive=path, completion_archive_sha256=digest,
-                        batch_size=count, max_original_mib=a.max_original_mib)
+                        batch_size=count, max_original_mib=a.max_original_mib,
+                        reconciled_size_refusal=reconciliation)
                     with redirect_stdout(sys.stderr):
                         run_incremental_batch(args, output)
                     receipt = json.loads(output.read_bytes())
@@ -144,9 +238,13 @@ def audit_spool(a, pins):
                     receipts.append({'path': str(output), 'sha256': receipt_sha,
                         'events': len(expected), 'nodes': receipt['native_summary_nodes_physically_verified']})
                     current = nxt
-                if current['total_events_audited'] - start['total_events_audited'] >= a.max_events:
+                    if reconcile:
+                        break
+                if reconcile and receipts or current['total_events_audited'] - start['total_events_audited'] >= a.max_events:
                     break
         done = current['total_events_audited'] - start['total_events_audited']
+        if reconcile and not receipts:
+            raise ValueError('no matching pending size-refused batch')
         if done < 0 or done > remaining or cursors[offset+done] != current['last_successful_event_cursor']:
             raise ValueError('audit cursor continuity mismatch')
         return {'start_events': start['total_events_audited'], 'end_events': current['total_events_audited'],
@@ -166,6 +264,8 @@ def main():
     parser.add_argument('--max-events', type=int, default=10)
     parser.add_argument('--max-original-mib', type=int, default=128)
     parser.add_argument('--check-only', action='store_true')
+    parser.add_argument('--reconcile-size-refusal-sha256')
+    parser.add_argument('--previous-max-original-mib', type=int)
     a = parser.parse_args()
     print(json.dumps(audit_spool(a, read_pins(a.pinned_archives_json)), indent=2), flush=True)
 

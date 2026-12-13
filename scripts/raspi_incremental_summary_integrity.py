@@ -394,6 +394,7 @@ def run_incremental_batch(a,arg_output:Path) -> None:
         'previous_cursor':previous['last_successful_event_cursor'] if previous else None,
         'first_event_cursor':entries[0].cursor,
         'last_event_cursor':entries[-1].cursor,
+        'max_original_mib':a.max_original_mib,
         'selected_completion_events':len(entries),
         'selected_unique_source_paths':len(selected),
         'source_paths_duplicated_within_page':len(entries)-len(selected),
@@ -410,6 +411,9 @@ def run_incremental_batch(a,arg_output:Path) -> None:
     }
     if archive_proof is not None:
         payload['completion_archive_proof']=archive_proof
+    reconciliation=getattr(a,'reconciled_size_refusal',None)
+    if reconciliation is not None:
+        payload['reconciled_size_refusal']=reconciliation
     report_sha=write_exclusive_json(output,payload)
     if all_good:
         state={'schema':CURSOR_SCHEMA,'project':PROJECT,

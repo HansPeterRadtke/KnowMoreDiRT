@@ -125,6 +125,92 @@ class AuditSpoolTests(unittest.TestCase):
         self.assertEqual(72,json.loads(self.cur.read_text())['total_events_audited'])
         with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
 
+    def size_refusal(self):
+        self.args.max_events = self.args.batch_size = 2
+        self.args.max_original_mib = 1
+        (self.args.original_root/'papers').mkdir(parents=True)
+        self.args.derived_root.mkdir()
+        original = self.args.original_root/'papers/003.pdf'
+        with original.open('wb') as f:
+            f.truncate(1536*1024)
+        (self.args.derived_root/'003.txt').write_text('fixture')
+        with sqlite3.connect(self.args.source_map) as c:
+            c.execute('CREATE TABLE originals (source_path, original_bytes, derived_path, status)')
+            c.execute('INSERT INTO originals VALUES (?,?,?,?)',
+                ('papers/003.pdf', original.stat().st_size, '003.txt', 'complete'))
+        def bounded(**kw):
+            self.checked.append(kw['original_path'])
+            if kw['original_path']=='papers/003.pdf' and kw['max_original_bytes'] < original.stat().st_size:
+                raise ValueError('original or derivative exceeds independent byte audit limit')
+            return {'original_path':kw['original_path'], 'current_native_summary_nodes_fully_verified':3}
+        self.check.side_effect = bounded
+        with self.assertRaises(SystemExit):
+            driver.audit_spool(self.args,self.pins)
+        failed, = self.root.glob('spool-audit-*.json')
+        raw = failed.read_bytes()
+        self.assertFalse(json.loads(raw)['cursor_advanced'])
+        self.assertEqual(72,json.loads(self.cur.read_text())['total_events_audited'])
+        self.args.reconcile_size_refusal_sha256 = hashlib.sha256(raw).hexdigest()
+        self.args.previous_max_original_mib = 1
+        self.args.max_original_mib = 2
+        return failed, raw
+
+    def test_known_size_refusal_distinct_bounded_verification(self):
+        failed, raw = self.size_refusal()
+        x=driver.audit_spool(self.args,self.pins)
+        self.assertEqual((72,74,2),(x['start_events'],x['end_events'],x['pending_in_pinned_chain']))
+        self.assertEqual(raw,failed.read_bytes())
+        successor=Path(x['receipts'][0]['path'])
+        self.assertNotEqual(failed,successor)
+        z=json.loads(successor.read_text())
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),z['reconciled_size_refusal']['failed_receipt_sha256'])
+        self.assertEqual(2,z['max_original_mib'])
+        self.assertEqual(['papers/003.pdf','papers/004.pdf']*2,self.checked)
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.args.reconcile_size_refusal_sha256=None
+        self.args.previous_max_original_mib=None
+        self.assertEqual(76,driver.audit_spool(self.args,self.pins)['end_events'])
+
+    def test_wrong_pin_same_bound_and_other_failure_refused(self):
+        failed, raw = self.size_refusal()
+        good=self.args.reconcile_size_refusal_sha256
+        self.args.reconcile_size_refusal_sha256='0'*64
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.args.reconcile_size_refusal_sha256=good
+        self.args.max_original_mib=1
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.args.max_original_mib=2
+        z=json.loads(raw);z['checks'][0]['reason']='ValueError: different source revision'
+        failed.write_text(json.dumps(z))
+        self.args.reconcile_size_refusal_sha256=hashlib.sha256(failed.read_bytes()).hexdigest()
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.assertEqual(2,len(self.checked))
+        self.assertEqual(72,json.loads(self.cur.read_text())['total_events_audited'])
+
+    def test_reconciled_receipt_interruption_never_retried(self):
+        failed, raw=self.size_refusal()
+        with mock.patch.object(audit,'save_cursor_atomically',side_effect=RuntimeError('interrupted')):
+            with self.assertRaises(RuntimeError):driver.audit_spool(self.args,self.pins)
+        self.assertEqual(raw,failed.read_bytes())
+        self.assertEqual(72,json.loads(self.cur.read_text())['total_events_audited'])
+        self.assertEqual(4,len(self.checked))
+        self.args.max_original_mib=3
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.assertEqual(4,len(self.checked))
+
+    def test_uncertain_success_and_pending_transaction_not_reconciled(self):
+        failed, raw=self.size_refusal()
+        z=json.loads(raw);z['cursor_advanced']=True;z['all_selected_originals_verified']=True
+        failed.write_text(json.dumps(z))
+        self.args.reconcile_size_refusal_sha256=hashlib.sha256(failed.read_bytes()).hexdigest()
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        failed.write_bytes(raw)
+        self.args.reconcile_size_refusal_sha256=hashlib.sha256(raw).hexdigest()
+        pending=self.cur.with_name('.'+self.cur.name+'.pending-owned')
+        pending.write_text('uncertain')
+        with self.assertRaises(ValueError):driver.audit_spool(self.args,self.pins)
+        self.assertEqual(2,len(self.checked))
+
     def test_private_pin_manifest(self):
         manifest=self.root/'pins.json'
         manifest.write_text(json.dumps([{'path':str(p),'sha256':h} for p,h in self.pins]))

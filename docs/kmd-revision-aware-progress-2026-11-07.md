@@ -566,3 +566,45 @@ checkpoint remains separate. These checks do not install a permanent
 scheduler, reconstruct historical missing events or validate the
 factual accuracy of generated summaries. Existing collector and
 summary workers remain untouched.
+
+
+### Explicit reconciliation of a proven size refusal (December 13)
+
+Ordinary pinned audit receipt refusal is unchanged. For exactly one
+previously refused batch with an immutable receipt proving no cursor
+advance and only original-size failures, the operator supports
+`--reconcile-size-refusal-sha256 PIN --previous-max-original-mib N`
+with `--max-original-mib M` strictly greater than N and at most
+256. Match `--batch-size` and `--max-events` to the exact failed
+selection. Supply the original bound from the retained invocation
+for legacy receipts; new receipts record their bound. This mode
+validates the current successful cursor, complete pinned chain,
+stable failed receipt identity and exact selected event and source
+checks. Each failed source must now be a regular approved original
+whose measured size exceeds the previous bound and fits the new
+bound; the unchanged 64 MiB derivative ceiling applies. Other
+source failures, unknown writes, a pending cursor transaction and a
+successful-but-uncommitted receipt remain refused.
+
+The operator performs distinct current read-only verification of
+the exact batch at the corrected existing opt-in streaming bound.
+It preserves the failed receipt and writes one deterministic
+successor receipt linked to its exact digest and preceding successful
+receipt. Its identity does not change with a different retry limit.
+Do not rerun an interrupted reconciliation under another name.
+Only successful current original and graph verification advances
+the cursor. The old size-bound rejection is never erased or
+represented as a success.
+
+The actual December 13 retained-journal recovery captured 65
+later completion events without losing the exact shared anchor.
+Four passed before the 128 MiB audit refused a 138,945,016-byte
+marine-engineering original. Explicit 160 MiB verification of the
+refused two-event batch verified the original's 45 summary nodes
+and its peer's four nodes; the cursor advanced from 106 to 108.
+The failed receipt remains byte-identical. All 86 related regression
+tests passed, including bad pin, unchanged bound, other failure,
+pending update and interrupted reconciliation refusal. The collector
+runs under a separate finite admission. This is actual audit
+recovery, not a permanent collector schedule, historical-gap
+reconstruction or factual summary evaluation.
