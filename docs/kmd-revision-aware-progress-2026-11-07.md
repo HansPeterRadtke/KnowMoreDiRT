@@ -623,3 +623,24 @@ pending update and interrupted reconciliation refusal. The collector
 runs under a separate finite admission. This is actual audit
 recovery, not a permanent collector schedule, historical-gap
 reconstruction or factual summary evaluation.
+
+
+#### Admitted successor without interrupting the finite collector
+
+The optional `scripts/raspi_completion_capture_successor.py --config FILE`
+is an entry point for a separately admitted normal preemptible managed
+job. It waits for one exact finite predecessor job and booking identity.
+It does not request, cancel, renew or release bookings and does not
+capture journal records while the predecessor is live. The private
+configuration pins the predecessor identity and finite end, existing
+epoch/seed, prior independently verified archive, and exact old runtime
+log. A missing or changed identity, unverified lifecycle, expired
+reconciliation deadline or surviving native collector fails closed.
+After the actual predecessor is terminal it requires the exact graceful
+stop record, rehashes the pinned and terminal archive, verifies its
+cursor and restores the complete existing chain under the epoch lock.
+Only then does it exec the fixed continuous collector in the same
+admitted job, which independently checks the same lock and current chain
+again. Durable restarts can preserve a later valid chain extension.
+This is not archive rotation, new booking authority, or proof that
+the successor has begun collecting while its predecessor still runs.
