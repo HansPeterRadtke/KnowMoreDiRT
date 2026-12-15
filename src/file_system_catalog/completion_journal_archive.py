@@ -133,7 +133,98 @@ def record_identity_sha256(line):
         ensure_ascii=False, separators=(',', ':')).encode('utf8')).hexdigest()
 
 
-def publish_observed_archive(path, *, anchor, records, chain=None):
+ROLLOVER_SCHEMA = 'kmd.private_completion_epoch_seed.v1'
+ROLLOVER_FENCE_SCHEMA = 'kmd.private_completion_prior_cursor_fence.v1'
+ROLLOVER_FENCE_FILENAME = 'rollover-prior-cursors.json'
+MAX_ROLLOVER_CURSORS = 750000
+MAX_ROLLOVER_FENCE_BYTES = 64 * 1024 * 1024
+
+
+def cursor_identity_sha256(cursor):
+    validate_cursor(cursor)
+    return hashlib.sha256(cursor.encode('utf8')).hexdigest()
+
+
+def validate_rollover_marker(marker):
+    fields = {'schema', 'prior_tail_archive_sha256', 'prior_tail_record_sha256',
+              'prior_cursor_fence_sha256', 'prior_audited_events'}
+    if (not isinstance(marker, dict) or set(marker) != fields
+            or marker['schema'] != ROLLOVER_SCHEMA
+            or type(marker['prior_audited_events']) is not int
+            or marker['prior_audited_events'] < 1
+            or any(not isinstance(marker[k], str) or not DIGEST.fullmatch(marker[k])
+                   for k in ('prior_tail_archive_sha256', 'prior_tail_record_sha256',
+                             'prior_cursor_fence_sha256'))):
+        raise ValueError('invalid completion rollover marker')
+    return marker
+
+
+def _fence_values(values):
+    if (not isinstance(values, list) or not 1 <= len(values) <= MAX_ROLLOVER_CURSORS
+            or any(not isinstance(v, str) or not DIGEST.fullmatch(v) for v in values)
+            or any(a >= b for a, b in zip(values, values[1:]))):
+        raise ValueError('invalid bounded sorted rollover cursor fence')
+    return set(values)
+
+
+def publish_rollover_fence(path, cursor_hashes):
+    """Persist exact prior cursor identities before publishing a rollover seed."""
+    path = _private_parent(path)
+    if path.name != ROLLOVER_FENCE_FILENAME or path.exists() or path.is_symlink():
+        raise ValueError('unsafe or existing completion rollover fence')
+    values = sorted(cursor_hashes)
+    _fence_values(values)
+    raw = (json.dumps({'schema': ROLLOVER_FENCE_SCHEMA, 'cursor_sha256': values},
+                      separators=(',', ':')) + '\n').encode('utf8')
+    if not 1 <= len(raw) <= MAX_ROLLOVER_FENCE_BYTES:
+        raise ValueError('completion rollover fence byte bound exceeded')
+    fd, tmp = tempfile.mkstemp(prefix='.completion-rollover-fence-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(tmp, path, follow_symlinks=False)
+        parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read_rollover_fence(seed_path, proof, events):
+    marker = proof.get('rollover')
+    if marker is None:
+        return set(), None
+    marker = validate_rollover_marker(marker)
+    path = _private_parent(Path(seed_path).with_name(ROLLOVER_FENCE_FILENAME))
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                or stat.S_IMODE(st.st_mode) != 0o600
+                or not 1 <= st.st_size <= MAX_ROLLOVER_FENCE_BYTES):
+            raise ValueError('unsafe completion rollover cursor fence')
+        raw = f.read(MAX_ROLLOVER_FENCE_BYTES + 1)
+    if (len(raw) > MAX_ROLLOVER_FENCE_BYTES
+            or hashlib.sha256(raw).hexdigest() != marker['prior_cursor_fence_sha256']):
+        raise ValueError('completion rollover fence digest mismatch')
+    obj = json.loads(raw)
+    if (not isinstance(obj, dict) or set(obj) != {'schema', 'cursor_sha256'}
+            or obj['schema'] != ROLLOVER_FENCE_SCHEMA):
+        raise ValueError('invalid completion rollover fence schema')
+    hashes = _fence_values(obj['cursor_sha256'])
+    if (not events or any(cursor_identity_sha256(e.cursor) not in hashes for e in events)
+            or proof['archive_record_identity_sha256'][-1] != marker['prior_tail_record_sha256']):
+        raise ValueError('rollover seed does not retain prior tail identity')
+    return hashes, marker['prior_audited_events']
+
+
+def publish_observed_archive(path, *, anchor, records, chain=None, rollover=None):
     """Persist one already observed bounded page as a single immutable file.
 
     Optional chain metadata belongs to the same atomic publication as the
@@ -152,6 +243,12 @@ def publish_observed_archive(path, *, anchor, records, chain=None):
                'records': records}
     if chain is not None:
         payload['capture_chain'] = _validate_chain(chain)
+    if rollover is not None:
+        if chain is not None:
+            raise ValueError('rollover seed cannot be an ordinary chain page')
+        payload['rollover'] = validate_rollover_marker(rollover)
+        read_rollover_fence(path, {'rollover': rollover,
+            'archive_record_identity_sha256': [record_identity_sha256(x) for x in records]}, events)
     raw = (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf8')
     if not 1 <= len(raw) <= MAX_ARCHIVE_BYTES:
         raise ValueError('completion archive byte bound exceeded')
@@ -226,6 +323,12 @@ def inspect_archive(path, *, expected_sha256):
     }
     if 'capture_chain' in obj:
         proof['capture_chain'] = _validate_chain(obj['capture_chain'])
+    if 'rollover' in obj:
+        if 'capture_chain' in obj:
+            raise ValueError('rollover seed cannot be an ordinary chain page')
+        proof['rollover'] = validate_rollover_marker(obj['rollover'])
+        if proof['archive_record_identity_sha256'][-1] != proof['rollover']['prior_tail_record_sha256']:
+            raise ValueError('rollover seed tail record identity mismatch')
     return events, proof
 
 
@@ -239,6 +342,8 @@ def read_archive(path, *, expected_sha256, previous_cursor, limit):
     if type(limit) is not int or not 1 <= limit <= MAX_EVENTS_PER_BATCH:
         raise ValueError('invalid archived completion batch size')
     events, proof = inspect_archive(path, expected_sha256=expected_sha256)
+    if 'rollover' in proof:
+        raise ValueError('rollover seed is copied prior evidence, not a new audit page')
     indices = [i for i, event in enumerate(events) if event.cursor == previous_cursor]
     if len(indices) != 1:
         raise ValueError('previous verified cursor absent from pinned completion archive')

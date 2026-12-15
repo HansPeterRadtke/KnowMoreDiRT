@@ -22,7 +22,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'scripts'))
-from file_system_catalog.completion_journal_archive import CHAIN_SCHEMA, inspect_archive
+from file_system_catalog.completion_journal_archive import (CHAIN_SCHEMA, inspect_archive,
+    cursor_identity_sha256, read_rollover_fence)
 from file_system_catalog.incremental_source_completion import MAX_EVENTS_PER_BATCH, latest_source_events
 from file_system_catalog.recent_source_tree_audit import MAX_EXTENDED_SOURCE_BYTES, MAX_DERIVED_BYTES
 from file_system_catalog.source_review_audit import safe_file
@@ -50,7 +51,7 @@ def read_pins(path):
     return [(Path(row['path']), row['sha256']) for row in rows]
 
 
-def verify_chain(cursor_file, pins):
+def verify_chain(cursor_file, pins, *, return_details=False):
     if not 1 <= len(pins) <= MAX_PAGES + 1:
         raise ValueError('bounded spool archive chain required')
     if len({p for p, _ in pins}) != len(pins):
@@ -69,17 +70,23 @@ def verify_chain(cursor_file, pins):
                 raise ValueError('first pin must be the original spool seed')
             seed_anchor = events[-1].cursor
             seen.update(event.cursor for event in events)
+            prior_hashes, prior_count = read_rollover_fence(path, proof, events)
         else:
             chain = {'schema': CHAIN_SCHEMA, 'sequence': seq,
                      'seed_archive_sha256': pins[0][1],
                      'previous_archive_sha256': pins[seq-1][1]}
             if (proof.get('capture_chain') != chain or len(events) < 2
                     or events[0] != previous[0] or identities[0] != previous[1]
-                    or any(event.cursor in seen for event in events[1:])):
+                    or any(event.cursor in seen
+                           or (prior_hashes and cursor_identity_sha256(event.cursor) in prior_hashes)
+                           for event in events[1:])):
                 raise ValueError('pinned spool chain gap, changed record or duplicate event')
             seen.update(event.cursor for event in events[1:])
             pages.append((path, digest, events))
         previous = events[-1], identities[-1]
+    if return_details:
+        return seed_anchor, pages, {'prior_audited_events': prior_count,
+            'prior_cursor_hashes': prior_hashes, 'seen_cursors': seen}
     return seed_anchor, pages
 
 
@@ -175,12 +182,15 @@ def audit_spool(a, pins):
         raise ValueError('spool audit requires existing verified cursor')
     with exclusive_private_cursor_auditor(a.cursor_file):
         start = validated_cursor(a.cursor_file, initial_since=None)
-        seed, pages = verify_chain(a.cursor_file, pins)
+        seed, pages, details = verify_chain(a.cursor_file, pins, return_details=True)
         cursors = [seed] + [e.cursor for _, _, rows in pages for e in rows[1:]]
         anchor = start['last_successful_event_cursor']
         if anchor not in cursors:
             raise ValueError('verified audit cursor outside supplied pinned spool range')
         offset = cursors.index(anchor)
+        if (details['prior_audited_events'] is not None
+                and start['total_events_audited'] != details['prior_audited_events'] + offset):
+            raise ValueError('rollover audit count disagrees with verified boundary')
         remaining = len(cursors) - 1 - offset
         receipts = []
         current = start

@@ -6208,3 +6208,33 @@ real result is held separately in protected source-audit receipts. The
 tool remains optional; all other numerical measurements and unknown
 units retain their earlier evaluation status. Source inspection and
 scientific/figure interpretation are still required.
+
+### Explicit completion spool epoch rollover
+
+The optional `scripts/raspi_prepare_completion_spool_rollover.py` prepares
+a new private capture epoch only after the exact admitted predecessor job
+and booking are terminal, no native collector remains, and the audited
+cursor and pinned archive chain reach the same captured tail. Its private
+JSON configuration takes the predecessor identity (job, booking, request,
+template and generation), exact booking end boundary (null when absent),
+old cursor path and SHA-256, pinned archive manifest path and SHA-256, and
+an absent sibling directory named `completion-epoch-...`. The command
+requires separate resource admission; it does not dispatch, retire or
+start a collector and does not read the journal or mutate the old epoch.
+
+The new epoch preserves the prior receipt bytes, total verified event
+count and tail record identity. Its seed is copied evidence, never a new
+auditable event. A bounded, private cumulative SHA-256 fence of prior
+cursor identities is pinned by the seed and independently checked by
+both collector and auditor on restoration. This rejects old cursors,
+including replay at an identical journal timestamp across epoch boundaries.
+The auditor checks the count against the verified boundary and the current
+epoch offset. Missing, changed or unrepresented archive evidence, an
+uncertain prior transaction, and exhausted storage or fence bounds refuse
+preparation without advancing the old cursor. An incomplete new directory
+is retained for reconciliation, not overwritten. The ready receipt is
+published last. A separately admitted successor must explicitly use the
+new seed, cursor and epoch; preserve old archives and the historical
+missing-journal interval. There is no automatic rollover or collector
+replacement, and this does not establish historical continuity that was
+already lost. Tests use synthetic records and isolated directories only.

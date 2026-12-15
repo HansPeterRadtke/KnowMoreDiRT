@@ -105,6 +105,9 @@ class Spool:
         self.last_record = proof['archive_record_identity_sha256'][-1]
         self.previous_sha = self.seed_sha
         self.seen = {event.cursor for event in events}
+        self.prior_hashes, self.prior_audited_events = archive.read_rollover_fence(
+            self.seed, proof, events)
+        self.audit_offsets = {self.last.cursor: 0}
         valid_audit_anchors = {self.last.cursor}
         pages = sorted(self.root.glob(self.prefix + '-*.json'))
         if set(self.root.glob('completion-spool-*.json')) != set(pages):
@@ -122,6 +125,8 @@ class Spool:
             self.accept(rows, info['archive_record_identity_sha256'][-1], digest)
             self.sequence = seq
             valid_audit_anchors.update(event.cursor for event in rows[1:])
+            for event in rows[1:]:
+                self.audit_offsets[event.cursor] = len(self.audit_offsets)
         self.audit_anchors = valid_audit_anchors
         return self.check_audit_anchor()
 
@@ -129,11 +134,17 @@ class Spool:
         current = validated_cursor(self.cursor_file, initial_since=None)
         if current is None or current['last_successful_event_cursor'] not in self.audit_anchors:
             raise ValueError('current verified audit cursor is outside this spool chain')
+        if (self.prior_audited_events is not None
+                and current['total_events_audited'] != self.prior_audited_events
+                + self.audit_offsets[current['last_successful_event_cursor']]):
+            raise ValueError('rollover audit count disagrees with verified boundary')
         return current
 
     def check_next(self, rows, first_record):
         if (len(rows) < 2 or rows[0] != self.last or first_record != self.last_record
-                or any(event.cursor in self.seen for event in rows[1:])):
+                or any(event.cursor in self.seen
+                       or (self.prior_hashes and archive.cursor_identity_sha256(event.cursor) in self.prior_hashes)
+                       for event in rows[1:])):
             raise ValueError('completion spool gap, changed anchor or replayed event')
 
     def accept(self, rows, last_record, digest):
@@ -170,6 +181,8 @@ class Spool:
             raise ValueError('published completion spool archive readback mismatch')
         self.accept(observed, proof['archive_record_identity_sha256'][-1], digest)
         self.audit_anchors.update(event.cursor for event in observed[1:])
+        for event in observed[1:]:
+            self.audit_offsets[event.cursor] = len(self.audit_offsets)
         self.sequence = seq
         return {'event': 'completion_page_preserved', 'sequence': seq,
                 'archive_path': str(path), 'archive_sha256': digest,
